@@ -1,0 +1,4 @@
+#!/bin/sh
+# weather-display: OS-upgrade reminder at each SSH login (see upgrade-age.py).
+# Deployed from the weather-display repo (hardware/display_pi/rootfs); edit it there, not on the Pi.
+exec /usr/bin/python3 /usr/local/lib/weather-display/upgrade-age.py

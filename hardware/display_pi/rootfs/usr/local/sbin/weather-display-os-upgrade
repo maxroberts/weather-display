@@ -1,0 +1,47 @@
+#!/bin/bash
+# Upgrade this Pi's OS packages: the one command the login user may run as root without
+# a password (sudoers rule written by provision.sh), so scripts/upgrade_pi.sh needs no
+# sudo password. Adapted from roboscope's roboscope-os-upgrade, without its background
+# mode and state file (this Pi has no web page to start or report an upgrade).
+# Deployed from the weather-display repo (hardware/display_pi/rootfs, mode 755); edit it
+# there, not on the Pi.
+#
+# Usage (as root, normally `sudo -n /usr/local/sbin/weather-display-os-upgrade run`):
+#   run    apt-get update, then unattended-upgrade (policy: 52weather-display-
+#          unattended-upgrades; Raspbian and Raspberry Pi origins; no automatic reboot).
+# Any other argument is refused (exit 64), since sudo lets the user pass any.
+#
+# One upgrade at a time (flock on LOCK; a second run exits 2). Output goes to the
+# terminal and to LOG (replaced by each run). On success it touches STAMP, which drives
+# the "N days since the last OS upgrade" login reminder (upgrade-age.py). Runs at low
+# CPU and disk priority, so the display keeps updating as well as a Pi 1 can. Prints
+# "REBOOT NEEDED on <host>" when the upgrade asks for one.
+# Exit status: apt's (0 = upgraded), 2 if already running.
+set -uo pipefail
+LOG=/var/log/weather-display-os-upgrade.log
+STAMP=/var/lib/weather-display/last-os-upgrade
+LOCK=/run/lock/weather-display-os-upgrade.lock
+
+[ "${1:-}" = run ] || { echo "usage: $0 run" >&2; exit 64; }
+[ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
+
+exec 9>"$LOCK"
+flock -n 9 || { echo "an OS upgrade is already running" >&2; exit 2; }
+renice -n 10 $$ >/dev/null
+ionice -c 3 -p $$ 2>/dev/null || true
+mkdir -p "$(dirname "$STAMP")"
+{
+    echo "== $(date -Is) OS upgrade on $(hostname)"
+    export DEBIAN_FRONTEND=noninteractive
+    # Waits up to 15 min for the dpkg lock (another apt run).
+    apt-get -o DPkg::Lock::Timeout=900 -q update && unattended-upgrade -v
+} 2>&1 | tee "$LOG"
+rc=${PIPESTATUS[0]}
+if [ "$rc" -eq 0 ]; then
+    touch "$STAMP"
+    echo "upgrade done on $(hostname)" | tee -a "$LOG"
+else
+    echo "UPGRADE FAILED on $(hostname) (exit $rc)" | tee -a "$LOG"
+fi
+[ -f /var/run/reboot-required ] && echo "REBOOT NEEDED on $(hostname)" | tee -a "$LOG"
+exit "$rc"

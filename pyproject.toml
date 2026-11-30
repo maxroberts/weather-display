@@ -1,0 +1,22 @@
+[project]
+name = "weather-display"
+version = "0.1.0"
+description = "Current-weather display for a Raspberry Pi 1 B+ with a 5-inch screen, fed from InfluxDB on the local network"
+readme = "README.md"
+authors = [
+    { name = "maxroberts", email = "thomasmaxroberts@icloud.com" }
+]
+requires-python = ">=3.12"
+dependencies = []
+
+[build-system]
+requires = ["uv_build>=0.13.0,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

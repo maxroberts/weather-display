@@ -1,0 +1,8 @@
+// weather-display Pi: no automatic apt update or upgrade. On a Pi 1 an unattended run
+// takes the single core for many minutes and stalls the display; upgrades run only when
+// started with scripts/upgrade_pi.sh. The SSH login message says how long ago the last
+// one was. (Same policy as the user's roboscope Pis.)
+// Deployed from the weather-display repo (hardware/display_pi/rootfs); edit it there, not on the Pi.
+APT::Periodic::Update-Package-Lists "0";
+APT::Periodic::Unattended-Upgrade "0";
+APT::Periodic::AutocleanInterval "0";

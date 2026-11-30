@@ -1,0 +1,17 @@
+// weather-display Pi: what unattended-upgrade may install when scripts/upgrade_pi.sh runs it.
+// Deployed from the weather-display repo (hardware/display_pi/rootfs); edit it there, not on the Pi.
+//
+// The stock 50unattended-upgrades only matches origin=Debian. 32-bit Pi OS (the only
+// kind a Pi 1 runs) pulls from origin=Raspbian and origin="Raspberry Pi Foundation", so
+// the stock config upgrades nothing. Raspbian has no separate security suite, so allow
+// the whole stable release from both origins. Copied from roboscope's camera Pi (also
+// 32-bit Trixie), where it was checked with `apt-cache policy` on 2026-11-25; re-check
+// here with `apt-cache policy` after the first boot. List entries are appended to the
+// stock ones, since this file is read after 50-.
+//
+// No automatic reboot; upgrade_pi.sh prints REBOOT NEEDED when one is due.
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Raspbian,codename=${distro_codename},label=Raspbian";
+        "origin=Raspberry Pi Foundation,codename=${distro_codename},label=Raspberry Pi Foundation";
+};
+Unattended-Upgrade::Automatic-Reboot "false";

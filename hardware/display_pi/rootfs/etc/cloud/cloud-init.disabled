@@ -1,0 +1,3 @@
+# weather-display Pi: cloud-init off after provisioning (its presence is the switch; the
+# content is ignored). A fresh card lacks this file, so the Imager's first-boot setup runs.
+# Deployed from the weather-display repo (hardware/display_pi/rootfs); edit it there, not on the Pi.
