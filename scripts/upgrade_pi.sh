@@ -11,10 +11,11 @@
 # upgrade" reminder at SSH login. Expect it to be slow on a Pi 1 (single 700 MHz core).
 # It stops if the SSH connection drops; re-run it, since apt resumes cleanly.
 #
-# Usage: scripts/upgrade_pi.sh [host]   (default weather-display.local)
+# Usage: scripts/upgrade_pi.sh [host]   (default rpi-weather-display: the Mac's ~/.ssh/config
+#        alias for the Pi, 192.168.0.158)
 # Exit status: the upgrade's (0 = upgraded, 2 = one already running).
 set -uo pipefail
-HOST=${1:-weather-display.local}
+HOST=${1:-rpi-weather-display}
 USER_ON_PI=${USER_ON_PI:-max}
 # Keepalives: without them a connection made just as the Pi reboots can hang forever.
 exec ssh -n -o BatchMode=yes -o ServerAliveInterval=5 -o ServerAliveCountMax=6 \

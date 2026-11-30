@@ -4,15 +4,15 @@ A current-weather display on an old Raspberry Pi 1 Model B+ with a 5-inch HDMI s
 the latest readings from the weather data in InfluxDB on the local network, and does
 nothing else.
 
-**Status (2026-11-30):** stage 1 of [documentation/PLAN.md](documentation/PLAN.md). The
-repo and the Pi's OS config exist, but the Pi isn't flashed yet and there's no display
-code.
+**Status (2026-11-30):** stage 1 of [documentation/PLAN.md](documentation/PLAN.md) is done:
+the Pi is provisioned and upgraded, and the read-only InfluxDB login works. There's no
+display code yet (stage 2).
 
 ## Prerequisites
 - [uv](https://docs.astral.sh/uv/) on the Mac.
 - A Raspberry Pi 1 B+ flashed with Raspberry Pi OS Lite (32-bit) as described in
   [documentation/os_and_display_approach.md](documentation/os_and_display_approach.md),
-  on Ethernet, with the Mac's SSH key (`~/.ssh/id_ed25519.pub`).
+  with the Mac's SSH key, and an `rpi-weather-display` entry in the Mac's `~/.ssh/config`.
 
 ## Setup
 ```sh
@@ -24,9 +24,9 @@ uv run pytest
 ```sh
 scripts/deploy_display_pi.sh [host]   # push hardware/display_pi config and provision (sudo password prompt)
 scripts/upgrade_pi.sh [host]          # OS upgrade on the Pi, no password (automatic upgrades are off)
-ssh max@weather-display.local         # login shows "N days since the last OS upgrade"
+ssh rpi-weather-display              # login shows "N days since the last OS upgrade"
 ```
-`host` defaults to `weather-display.local`.
+`host` defaults to `rpi-weather-display`, the alias for the Pi in the Mac's `~/.ssh/config`.
 
 ## Codebase architecture
 - **`hardware/display_pi/`**: the Pi's setup. `provision.sh` runs on the Pi as root and

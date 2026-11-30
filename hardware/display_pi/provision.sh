@@ -29,8 +29,10 @@
 #      SSH is never left unable to start).
 #   4. If Wi-Fi was set up in the Imager (a Pi 1 B+ has no Wi-Fi of its own, so only
 #      with a USB dongle), moves that connection out of netplan into a NetworkManager
-#      keyfile. On roboscope's Zero this saved ~55 s of every boot. Does nothing on
-#      Ethernet.
+#      keyfile. On roboscope's Zero this saved ~55 s of every boot. Known gap: the
+#      Imager's eth0 netplan profile is moved aside too (to /root/netplan-backup) but
+#      not converted; NetworkManager's automatic wired connection is relied on if a
+#      cable is ever plugged in (not tested). Does nothing on an Ethernet-only setup.
 # Reboot is left to the caller; the script prints REBOOT NEEDED when one is due.
 # Not handled yet (next stage): the display service, and the kernel command-line options
 # that hide the console cursor and stop blanking on the HDMI screen.

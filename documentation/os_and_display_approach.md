@@ -62,13 +62,14 @@ our own Python program writing to the framebuffer.
 
 1. **Device:** Raspberry Pi 1 (or "No filtering"). **OS:** Raspberry Pi OS (other) →
    Raspberry Pi OS Lite (32-bit).
-2. **Hostname:** `weather-display`. **User:** `max`. **Locale and time zone:** yours.
+2. **Hostname:** `rpi-weather-display` (what was used). **User:** `max`. **Locale and time zone:** yours.
 3. **SSH:** on, public-key only, with the Mac's `~/.ssh/id_ed25519.pub`.
-4. **Network:** plug in Ethernet. The B+ has no Wi-Fi of its own *(not checked against
-   a source)*. If you use a USB Wi-Fi dongle, put the Wi-Fi details in the Imager;
-   `provision.sh` moves them out of netplan.
+4. **Network:** Ethernet, or a USB Wi-Fi dongle with the Wi-Fi details in the Imager
+   (what was used). The B+ has no Wi-Fi of its own *(not checked against a source)*.
+   `provision.sh` moves the Imager's Wi-Fi config out of netplan.
 5. Boot it with the HDMI screen attached. Then, from the Mac, run
-   `ssh max@weather-display.local true` once to accept the host key.
+   add a `Host rpi-weather-display` entry to `~/.ssh/config` and run
+   `ssh rpi-weather-display true` once to accept the host key.
 
 ## References
 

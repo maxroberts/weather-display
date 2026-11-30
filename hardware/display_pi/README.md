@@ -1,7 +1,7 @@
 # Display Pi: deployable configuration
 
-The Raspberry Pi 1 Model B+ with the 5-inch HDMI screen (hostname `weather-display`, reached
-as `weather-display.local`, user `max`). This folder is the source of truth for its
+The Raspberry Pi 1 Model B+ with the 5-inch HDMI screen (hostname `rpi-weather-display`, reached
+from the Mac through the `~/.ssh/config` alias `rpi-weather-display`, 192.168.0.158, user `max`). This folder is the source of truth for its
 setup: a freshly flashed card plus `scripts/deploy_display_pi.sh` should reproduce it.
 Don't edit config on the Pi directly. Edit it here and redeploy.
 
@@ -26,8 +26,8 @@ needed (USB gadget link, maintenance yielding, Bluetooth; the B+ has no Bluetoot
 ## Building from scratch
 1. Flash the card with Raspberry Pi Imager, using the settings in
    [documentation/os_and_display_approach.md](../../documentation/os_and_display_approach.md#imager-settings).
-2. Boot it on Ethernet. Then run `ssh max@weather-display.local true` once to accept
-   the host key.
+2. Boot it. Add a `Host rpi-weather-display` entry (its IP, `User max`) to the Mac's
+   `~/.ssh/config`, then run `ssh rpi-weather-display true` once to accept the host key.
 3. From the repo root, run `scripts/deploy_display_pi.sh`. It asks for the Pi's sudo
    password.
 4. Reboot if it prints `REBOOT NEEDED`.
@@ -38,8 +38,25 @@ needed (USB gadget link, maintenance yielding, Bluetooth; the B+ has no Bluetoot
   that hide the console cursor and stop screen blanking. The screen is HDMI, so no
   driver overlay should be needed. Its resolution may need an `hdmi_*` setting if it
   doesn't report one itself.
-- Nothing here has run on the Pi yet (2026-11-30). The 32-bit upgrade policy was copied
-  from roboscope's Zero; check it with `apt-cache policy` on the first deploy.
+- The 32-bit upgrade policy (copied from roboscope's Zero) is only half tested: the
+  first upgrade had nothing to install, so it hasn't yet been seen to pick up a
+  Raspbian package. Check the output of the next upgrade that finds updates.
+- Ethernet is untested: `provision.sh` moved the Imager's eth0 netplan profile to
+  `/root/netplan-backup` without converting it, so a cable relies on NetworkManager's
+  automatic wired connection.
+- NetworkManager takes ~39 s of the ~1:49 boot (`systemd-analyze blame`); not looked
+  into yet.
 
-## Current state
-Being flashed (2026-11-30).
+## Current state (2026-11-30)
+- Provisioned 2026-11-30 with `scripts/deploy_display_pi.sh` (sudo from the Keychain
+  item `weather-display-pi-sudo`). Key-only SSH confirmed (`sshd -T`). Rebooted
+  afterwards: back on Wi-Fi in ~2.5 min, boot 1:49, swap on zram only, no
+  under-voltage (`get_throttled` 0x0).
+- On Wi-Fi through a USB dongle (wlan0, 192.168.0.158), from the NetworkManager keyfile
+  `wifi-<SSID>.nmconnection`.
+- First OS upgrade 2026-11-30 with `scripts/upgrade_pi.sh`: passwordless sudo rule
+  works; both Raspberry Pi origins in the allowed list; nothing to upgrade (fresh
+  image); stamp written, login shows "0 days since the last OS upgrade".
+- Raspbian 13 (Trixie), kernel 6.18.60+rpt-rpi-v6, 426 MB RAM visible.
+- HDMI screen connected with no EDID, so it runs in the KMS fallback mode 1024x768;
+  `/dev/fb0` is `vc4drmfb` at 16 bpp.
