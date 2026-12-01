@@ -1,0 +1,28 @@
+# weather-display: draws the weather on the HDMI screen once a minute (python3 -m weather_display; the
+# code is src/weather_display, installed by provision.sh as /opt/weather-display/weather_display).
+# Deployed from the weather-display repo (hardware/display_pi/rootfs); edit it there, not on the Pi.
+#
+# Runs as max (in the video group, which may write /dev/fb0) on the system python3 with
+# apt's python3-pil. The screen's console login (getty@tty1) is masked by provision.sh,
+# so nothing else draws on it. Logs: journalctl -u weather-display.
+# InfluxDB settings (INFLUX_*) come from /etc/weather-display/env, root-only, installed by
+# provision.sh from the repo's .env. "-" lets the service start without it; the screen
+# then shows which setting is missing. It doesn't wait for the network (that would slow
+# boot): until Wi-Fi is up the screen says "No weather data", and the next minute's
+# redraw fills it in.
+[Unit]
+Description=weather-display screen
+After=systemd-user-sessions.service
+
+[Service]
+User=max
+Group=video
+WorkingDirectory=/opt/weather-display
+Environment=PYTHONUNBUFFERED=1
+EnvironmentFile=-/etc/weather-display/env
+ExecStart=/usr/bin/python3 -m weather_display
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

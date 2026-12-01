@@ -2,15 +2,18 @@
 
 Details:
     The config only runs on the Pi, so these check what can be checked on the Mac:
-      - automatic apt update and upgrade are off (20auto-upgrades);
-      - upgrade-age.py prints the days since the upgrade stamp, with a WARNING past 30
+      - apt's own automatic update and upgrade are off (20auto-upgrades), and our
+        nightly timer runs weather-display-os-upgrade at midnight instead;
+      - upgrade-age.py prints the days since the upgrade stamp, with a WARNING past 3
         days or when no upgrade is recorded (run as a subprocess, with the stamp path
         overridden by WEATHER_DISPLAY_UPGRADE_STAMP);
       - weather-display-os-upgrade refuses any argument but `run` (exit 64), and refuses
         to run as non-root (exit 1). Its real work is checked on the Pi;
       - the shell scripts pass `bash -n` (syntax);
       - the files that run on the Pi are executable in the repo, since provision.sh
-        sets modes by path but deploy rsyncs with -a.
+        sets modes by path but deploy rsyncs with -a;
+      - every file under rootfs/ says it is deployed from this repo (the README's
+        promise, so nobody edits it on the Pi).
 """
 
 import os
@@ -39,6 +42,16 @@ def test_automatic_upgrades_are_off():
     assert 'Update-Package-Lists "0"' in text and 'Unattended-Upgrade "0"' in text
 
 
+def test_nightly_upgrade_timer():
+    """The timer fires at midnight daily and starts the service, which runs the upgrade command."""
+    units = PI / "rootfs/etc/systemd/system"
+    timer = (units / "weather-display-os-upgrade.timer").read_text()
+    service = (units / "weather-display-os-upgrade.service").read_text()
+    assert "\nOnCalendar=*-*-* 00:00:00\n" in timer and "WantedBy=timers.target" in timer
+    assert "\nExecStart=/usr/local/sbin/weather-display-os-upgrade run\n" in service
+    assert "enable --now weather-display-os-upgrade.timer" in (PI / "provision.sh").read_text()
+
+
 def upgrade_age(stamp: Path) -> str:
     """Run upgrade-age.py against `stamp` and return its one line of output."""
     script = PI / "rootfs/usr/local/lib/weather-display/upgrade-age.py"
@@ -54,8 +67,10 @@ def test_upgrade_age_message(tmp_path):
     assert upgrade_age(stamp).startswith("WARNING: no OS upgrade recorded")
     stamp.touch()
     now = time.time()
+    os.utime(stamp, (now - 2 * 86400, now - 2 * 86400))
+    assert upgrade_age(stamp).startswith("2 days since the last OS upgrade")
     os.utime(stamp, (now - 5 * 86400, now - 5 * 86400))
-    assert upgrade_age(stamp).startswith("5 days since the last OS upgrade")
+    assert upgrade_age(stamp).startswith("WARNING: 5 days")
     os.utime(stamp, (now - 45 * 86400, now - 45 * 86400))
     assert upgrade_age(stamp).startswith("WARNING: 45 days")
 
@@ -75,3 +90,10 @@ def test_shell_scripts(script):
     """Each script parses, and is executable so rsync -a keeps the mode."""
     assert subprocess.run(["bash", "-n", str(script)], timeout=20).returncode == 0
     assert os.access(script, os.X_OK)
+
+
+@pytest.mark.parametrize("path", sorted(p for p in (PI / "rootfs").rglob("*") if p.is_file()),
+                         ids=lambda p: str(p.relative_to(PI / "rootfs")))
+def test_rootfs_files_say_where_they_come_from(path):
+    """Each deployed file carries the 'Deployed from the weather-display repo' note."""
+    assert "Deployed from the weather-display repo" in path.read_text()

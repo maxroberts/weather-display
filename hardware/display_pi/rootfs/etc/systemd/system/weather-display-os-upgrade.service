@@ -1,0 +1,16 @@
+# weather-display: one OS upgrade (apt-get update + unattended-upgrade), started nightly
+# by weather-display-os-upgrade.timer. Runs the same command as scripts/upgrade_pi.sh, so
+# it shares its lock (a manual run at the same time waits its turn or exits 2), its log
+# (/var/log/weather-display-os-upgrade.log) and its stamp (the screen's "Last OS update").
+# Never reboots; the screen says "reboot needed" when apt asks for one.
+# Deployed from the weather-display repo (hardware/display_pi/rootfs); edit it there, not on the Pi.
+[Unit]
+Description=weather-display nightly OS upgrade
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/weather-display-os-upgrade run
+# The command lowers its own CPU and disk priority; also cap its run time.
+TimeoutStartSec=3h

@@ -1,12 +1,13 @@
 # weather-display
 
-A current-weather display on an old Raspberry Pi 1 Model B+ with a 5-inch HDMI screen. It shows
+A current-weather display on an old Raspberry Pi 1 Model B+ with a 5-inch 800×480 HDMI screen (ELECROW). It shows
 the latest readings from the weather data in InfluxDB on the local network, and does
 nothing else.
 
-**Status (2026-11-30):** stage 1 of [documentation/PLAN.md](documentation/PLAN.md) is done:
-the Pi is provisioned and upgraded, and the read-only InfluxDB login works. There's no
-display code yet (stage 2).
+**Status (2026-11-30):** stage 3 of [documentation/PLAN.md](documentation/PLAN.md) is on the
+Pi, awaiting review: it shows the current Ambient Weather station and AirGradient readings
+from InfluxDB, redrawn every minute. Known issue: the Pi's Wi-Fi link is erratic (see
+[hardware/display_pi/README.md](hardware/display_pi/README.md), "Not done yet").
 
 ## Prerequisites
 - [uv](https://docs.astral.sh/uv/) on the Mac.
@@ -21,26 +22,54 @@ uv run pytest
 ```
 
 ## Usage
+The InfluxDB login goes in `.env` (gitignored; copy `.env.example`). The deploy sends it
+to the Pi.
 ```sh
-scripts/deploy_display_pi.sh [host]   # push hardware/display_pi config and provision (sudo password prompt)
-scripts/upgrade_pi.sh [host]          # OS upgrade on the Pi, no password (automatic upgrades are off)
+scripts/deploy_display_pi.sh [--base-only] [host]   # push config + code and provision (sudo password prompt)
+scripts/upgrade_pi.sh [host]          # OS upgrade now, no password (the Pi also upgrades itself nightly at midnight)
 ssh rpi-weather-display              # login shows "N days since the last OS upgrade"
 ```
 `host` defaults to `rpi-weather-display`, the alias for the Pi in the Mac's `~/.ssh/config`.
+On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
+`/opt/weather-display`) shows stage 2's test pattern until the service's next redraw.
 
 ## Codebase architecture
 - **`hardware/display_pi/`**: the Pi's setup. `provision.sh` runs on the Pi as root and
-  installs `rootfs/` over `/`. The overlay holds key-only SSH, automatic upgrades off,
-  a passwordless sudo rule for the one upgrade command, an upgrade-age login reminder,
-  and zram-only swap. Details: [hardware/display_pi/README.md](hardware/display_pi/README.md).
+  installs `rootfs/` over `/`. The overlay holds key-only SSH, a nightly OS upgrade at
+  midnight (a systemd timer; apt's own random-time upgrades are off), a passwordless
+  sudo rule for the one upgrade command, an upgrade-age login reminder,
+  and zram-only swap. It also masks services and drivers a display-only Pi 1 doesn't
+  need (including avahi, so `.local` names don't resolve). Details: [hardware/display_pi/README.md](hardware/display_pi/README.md).
 - **`scripts/`** (run on the Mac):
-  - `deploy_display_pi.sh` rsyncs `hardware/display_pi` to the Pi and runs
-    `provision.sh` with sudo.
+  - `deploy_display_pi.sh` copies `hardware/display_pi`, the code and `.env` to the
+    Pi and runs `provision.sh` with sudo, which installs `.env` as the root-only
+    `/etc/weather-display/env` that the service loads.
   - `upgrade_pi.sh` runs `weather-display-os-upgrade` on the Pi over SSH.
-- **`src/weather_display/`**: the display software, still empty. On the Pi it will run
-  on the system python3 with apt's Pillow, not under uv, because ARMv6 wheels would have
-  to be compiled on the Pi. Keep it stdlib + Pillow only.
-- **`tests/`**: a smoke test, and checks of the Pi config that can run on the Mac
+- **`src/weather_display/`**: the display software, run on the Pi by
+  `weather-display.service` as `python3 -m weather_display` (system python3 with apt's
+  Pillow, not uv: ARMv6 wheels would have to be compiled on the Pi; so stdlib + Pillow
+  only). The deploy copies it to `/opt/weather-display`. Once a minute `__main__`:
+  1. `weather.fetch` asks InfluxDB (via `influx.latest`, one InfluxQL query over HTTP)
+     for the newest value of each `ripleys_weather_station_*` (Ambient Weather) and
+     `o_1pst_*` (AirGradient) sensor. Home Assistant's schema: one measurement per
+     unit, the sensor in the `entity_id` tag, the number in `value`.
+  2. `weather.draw` lays out the 800×480 screen: temperature, wind, pressure, rain,
+     sun, an AQI from PM2.5, and CO₂; times in 12-hour AM/PM. Temperature, UV and AQI
+     are coloured by the thresholds of the user's Grafana dashboard "Cynthia Ave Air
+     Quality", and the AQI uses that dashboard's formula. Home Assistant writes only
+     on change, so each source is judged by its newest reading of any kind; after 15
+     min of silence its numbers go grey and its "last update" line says since when.
+     The footer also shows the days since the Pi's last OS upgrade (and "reboot
+     needed"). If the fetch fails, the screen shows "No weather data" and the error
+     instead of numbers.
+  3. `framebuffer.show` writes the image to `/dev/fb0` (RGB565, packed with Pillow's
+     C code).
+  On the Pi 1 this takes about 1.3 s (fetch 0.8, draw 0.3, encode 0.2), plus 3 s of
+  imports at service start. `fonts` loads DejaVu Sans; `test_pattern` is stage 2's
+  screen check.
+- **`tests/`**: a smoke test, the framebuffer encoding and a test-pattern redraw against
+  fake files (`test_framebuffer.py`), the InfluxDB client and weather screen against a
+  fake InfluxDB server (`test_weather.py`), and checks of the Pi config that can run on the Mac
   (`test_display_pi_config.py`).
 - **Key decisions** ([documentation/os_and_display_approach.md](documentation/os_and_display_approach.md)):
   - 32-bit Pi OS Lite Trixie, no desktop.

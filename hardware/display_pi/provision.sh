@@ -2,45 +2,77 @@
 # Configure the weather-display Pi (Pi 1 Model B+, Raspberry Pi OS Lite 32-bit, Trixie).
 #
 # Runs ON the Pi as root (via sudo), from the folder scripts/deploy_display_pi.sh copies
-# over (the folder holding this script and rootfs/). Don't run it by hand on the Mac.
+# over (the folder holding this script, rootfs/ and the staged code weather_display/). Don't run it by hand on the Mac.
 # Idempotent: safe to re-run after any edit in the repo. Modelled on roboscope's
 # hardware/camera_pi/provision.sh (a Pi Zero W, the same ARMv6 chip and OS).
 #
 # What it does:
-#   1. Installs packages: unattended-upgrades (used by the manual OS upgrade). The
-#      display software's packages are added here when it exists (next stage).
-#      Waits up to 15 min for the dpkg lock if another apt run holds it.
+#   1. Installs unattended-upgrades (used by weather-display-os-upgrade). Waits up to 15 min
+#      for the dpkg lock if another apt run holds it.
 #   2. Copies rootfs/ over / (owner root; mode 644, or 755 for the motd hook and sbin;
 #      600 for any NetworkManager keyfiles). Every file there says it is deployed from
 #      the repo. The files are:
 #      - etc/ssh/sshd_config.d/10-weather-display-keyonly.conf: key-only SSH, no root login.
-#      - etc/apt/apt.conf.d/20auto-upgrades: automatic apt update and upgrade off.
+#      - etc/apt/apt.conf.d/20auto-upgrades: apt's own automatic update and upgrade off
+#        (they'd run at random times); the nightly timer below replaces them.
 #      - etc/apt/apt.conf.d/52weather-display-unattended-upgrades: allow the Raspbian
-#        and Raspberry Pi origins (the policy of the manual upgrade).
-#      - usr/local/sbin/weather-display-os-upgrade: the OS upgrade, run by
-#        scripts/upgrade_pi.sh. Plus /etc/sudoers.d/weather-display-os-upgrade (written
-#        here, not in rootfs, for the login user; checked with visudo first): that user
-#        may run this one command as root without a password.
+#        and Raspberry Pi origins (the upgrade's policy).
+#      - usr/local/sbin/weather-display-os-upgrade: the OS upgrade, run at midnight by
+#        etc/systemd/system/weather-display-os-upgrade.{timer,service} (enabled here)
+#        and on demand by scripts/upgrade_pi.sh. Plus /etc/sudoers.d/
+#        weather-display-os-upgrade (written here, not in rootfs, for the login user;
+#        checked with visudo first): that user may run this one command as root without
+#        a password.
 #      - etc/update-motd.d/95-weather-display-upgrade-age + usr/local/lib/weather-display/
-#        upgrade-age.py: "N days since the last OS upgrade" at each SSH login.
+#        upgrade-age.py: "N days since the last OS upgrade" at each SSH login (the
+#        screen's footer shows the same).
 #      - Faster boot: etc/rpi/swap.conf.d/90-weather-display.conf (zram only, no swap
 #        file), etc/cloud/cloud-init.disabled (cloud-init only matters on a fresh card).
-#   3. Validates the sshd config before reloading sshd (a broken config is removed, so
+#      - etc/modprobe.d/90-weather-display-blacklist.conf: camera, video-codec and
+#        firmware-audio drivers not loaded.
+#      - etc/systemd/system/weather-display.service: the screen (step 6).
+#   3. Trims what a display-only Pi 1 doesn't need (one 700 MHz core, so everything
+#      started competes with the display and slows boot). Measured before, 2026-11-30:
+#      boot 1:49, avahi-daemon ~5% CPU at idle on this busy LAN. It:
+#      - masks units (stopped now, never started again, including by D-Bus or socket
+#        activation; `systemctl unmask` undoes it): see MASK below for each one's reason;
+#      - masks the Bluetooth media helper user unit mpris-proxy for all users;
+#      - turns off man-db's index rebuild after every apt run (slow on a Pi 1);
+#      - in /boot/firmware/config.txt: audio off, camera and DSI-display auto-detection
+#        off (edits the stock lines in place; takes effect at the next boot).
+#   4. Validates the sshd config before reloading sshd (a broken config is removed, so
 #      SSH is never left unable to start).
-#   4. If Wi-Fi was set up in the Imager (a Pi 1 B+ has no Wi-Fi of its own, so only
+#   5. If Wi-Fi was set up in the Imager (a Pi 1 B+ has no Wi-Fi of its own, so only
 #      with a USB dongle), moves that connection out of netplan into a NetworkManager
 #      keyfile. On roboscope's Zero this saved ~55 s of every boot. Known gap: the
 #      Imager's eth0 netplan profile is moved aside too (to /root/netplan-backup) but
 #      not converted; NetworkManager's automatic wired connection is relied on if a
 #      cable is ever plugged in (not tested). Does nothing on an Ethernet-only setup.
+#   6. The screen (skipped with --base-only): installs python3-pil (Pillow, for drawing;
+#      from apt because ARMv6 wheels would have to be compiled here) and
+#      fonts-dejavu-core (the screen's font). Adds kernel command-line options (/boot/firmware/cmdline.txt, from
+#      the next boot): video=HDMI-A-1:800x480M@60 (the ELECROW's 800x480 with CVT
+#      timings; its EDID is invalid, so the kernel can't learn the mode),
+#      vt.global_cursor_default=0 (no blinking cursor), consoleblank=0 (never blank),
+#      loglevel=3 (only errors from the kernel on screen; all still in the journal).
+#      The original is kept once as cmdline.txt.orig.
+#      Masks the screen's console login, getty@tty1 (SSH and the serial console remain).
+#      Installs the code (staged weather_display/ -> /opt/weather-display) and the
+#      InfluxDB login (staged influx.env -> /etc/weather-display/env, root-only, mode 600;
+#      the staged copy is deleted; if none was sent, the installed one is kept), then
+#      enables and restarts weather-display.service.
 # Reboot is left to the caller; the script prints REBOOT NEEDED when one is due.
-# Not handled yet (next stage): the display service, and the kernel command-line options
-# that hide the console cursor and stop blanking on the HDMI screen.
+#
+# Usage: provision.sh [--base-only]
+#   --base-only  steps 1-5 only: the OS setup, without the display (step 6). Used to
+#                bring up a new card in two checked stages (deploy_display_pi.sh).
 set -euo pipefail
+BASE_ONLY=0; [ "${1:-}" = "--base-only" ] && BASE_ONLY=1
 cd "$(dirname "$0")"
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 PI_USER=${SUDO_USER:-max}
 export DEBIAN_FRONTEND=noninteractive
+reboot_needed=0
 
 echo "== packages"
 apt-get -o DPkg::Lock::Timeout=900 install -y -q --no-install-recommends unattended-upgrades >/dev/null
@@ -70,6 +102,59 @@ else
 fi
 rm -f /etc/sudoers.d/.weather-display-os-upgrade.new
 systemctl daemon-reload
+# Nightly OS upgrade at midnight (the user's choice, 2026-11-30).
+if ! systemctl is-enabled --quiet weather-display-os-upgrade.timer 2>/dev/null; then
+    systemctl enable --now weather-display-os-upgrade.timer 2>&1 | grep -v "^Created symlink" || true
+    echo "  weather-display-os-upgrade.timer enabled (midnight)"
+fi
+
+echo "== trim services"
+# Unit and why it isn't needed here. Masked rather than disabled, because several are
+# started on demand by D-Bus or a socket. weather-display-os-upgrade runs apt-get and
+# unattended-upgrade directly, so it needs none of the apt units.
+MASK=(
+    avahi-daemon.service avahi-daemon.socket  # mDNS (.local names): ~5% CPU on this LAN; the Mac reaches the Pi by IP
+    bluetooth.service                         # the Pi 1 B+ has no Bluetooth
+    udisks2.service                           # USB-drive automounting
+    unattended-upgrades.service               # shutdown hook for apt's automatic upgrades, which are off; ~16 MB RAM
+    apt-daily.timer apt-daily-upgrade.timer   # apt's automatic runs, off anyway (20auto-upgrades); ours is weather-display-os-upgrade.timer
+    man-db.timer                              # daily manual-page index rebuild
+    rpi-eeprom-update.service                 # a Pi 1 has no bootloader EEPROM
+    sshswitch.service                         # turns SSH on from /boot/firmware/ssh; it's already on
+    e2scrub_reap.service e2scrub_all.timer    # ext4 checks of LVM snapshots; no LVM here
+    alsa-restore.service alsa-state.service   # sound card state; audio is off
+)
+for u in "${MASK[@]}"; do
+    [ -n "$(systemctl list-unit-files "$u" --no-legend)" ] || continue   # not installed
+    if [ "$(systemctl is-enabled "$u" 2>/dev/null)" != masked ]; then
+        systemctl mask --now "$u" >/dev/null 2>&1
+        echo "  masked $u"
+    fi
+done
+systemctl --global mask mpris-proxy.service >/dev/null 2>&1 && echo "  user unit mpris-proxy masked"
+# man-db: stop rebuilding its index after every package install (debconf question
+# man-db/auto-update; reconfiguring applies it).
+if [ "$(debconf-show man-db 2>/dev/null | grep -c 'auto-update: false')" -eq 0 ]; then
+    echo "man-db man-db/auto-update boolean false" | debconf-set-selections
+    dpkg-reconfigure -f noninteractive man-db >/dev/null 2>&1
+    echo "  man-db auto-update off"
+fi
+
+echo "== config.txt"
+# Edit the stock lines in place (the same key set twice is confusing to read later).
+CFG=/boot/firmware/config.txt
+for kv in "dtparam=audio=off" "camera_auto_detect=0" "display_auto_detect=0"; do
+    key=${kv%=*}
+    if grep -q "^${key}=" "$CFG" && ! grep -qx "$kv" "$CFG"; then
+        sed -i "s|^${key}=.*|${kv}|" "$CFG"
+        echo "  $kv"
+        reboot_needed=1
+    elif ! grep -q "^${key}=" "$CFG"; then
+        printf '\n# weather-display (provision.sh)\n[all]\n%s\n' "$kv" >> "$CFG"
+        echo "  $kv (appended)"
+        reboot_needed=1
+    fi
+done
 
 echo "== sshd"
 if sshd -t; then
@@ -105,15 +190,62 @@ if [ ${#yamls[@]} -gt 0 ] && [ ${#generated[@]} -gt 0 ]; then
 elif [ ${#yamls[@]} -gt 0 ]; then
     echo "  netplan config found but no generated Wi-Fi keyfile; left alone" >&2
 else
-    echo "  no Imager Wi-Fi config (Ethernet); nothing to do"
+    echo "  no Imager Wi-Fi config in netplan (already moved, or Ethernet only); nothing to do"
 fi
 shopt -u nullglob
+
+if [ $BASE_ONLY -eq 1 ]; then
+    echo "== screen: skipped (--base-only)"
+else
+echo "== screen"
+apt-get -o DPkg::Lock::Timeout=900 install -y -q --no-install-recommends python3-pil fonts-dejavu-core >/dev/null
+# Kernel command line: one line of space-separated options. Each option is added, or
+# replaces an existing option with the same key (the part before the first '=').
+CMDLINE=/boot/firmware/cmdline.txt
+# Keep the Imager's original once: a broken cmdline.txt means no boot, and the SD card's
+# boot partition can be fixed from the Mac by copying this back.
+[ -f "$CMDLINE.orig" ] || cp -p "$CMDLINE" "$CMDLINE.orig"
+for opt in video=HDMI-A-1:800x480M@60 vt.global_cursor_default=0 consoleblank=0 loglevel=3; do
+    key=${opt%%=*}
+    if ! tr ' ' '\n' < "$CMDLINE" | grep -qxF -- "$opt"; then
+        line=$(tr ' ' '\n' < "$CMDLINE" | grep -v -e '^$' -e "^${key//./\\.}=" | tr '\n' ' ')
+        printf '%s%s\n' "$line" "$opt" > "$CMDLINE"
+        echo "  cmdline: $opt"
+        reboot_needed=1
+    fi
+done
+# The screen belongs to the display: no console login drawing over it.
+if [ "$(systemctl is-enabled getty@tty1.service 2>/dev/null)" != masked ]; then
+    systemctl mask --now getty@tty1.service >/dev/null 2>&1
+    echo "  masked getty@tty1.service"
+fi
+# Code: replace /opt/weather-display/weather_display with the staged copy.
+install -d -o root -g root -m 755 /opt/weather-display
+rm -rf /opt/weather-display/weather_display
+cp -r weather_display /opt/weather-display/
+chown -R root:root /opt/weather-display/weather_display
+chmod -R u=rwX,go=rX /opt/weather-display/weather_display
+# InfluxDB login: root-only; systemd reads it as root and passes it to the service.
+if [ -f influx.env ]; then
+    install -d -o root -g root -m 755 /etc/weather-display
+    install -o root -g root -m 600 influx.env /etc/weather-display/env
+    rm -f influx.env
+    echo "  InfluxDB settings installed"
+elif [ ! -f /etc/weather-display/env ]; then
+    echo "  no InfluxDB settings: the screen will say so (deploy from a repo with .env)" >&2
+fi
+systemctl enable weather-display.service 2>&1 | grep -v "^Created symlink" || true
+systemctl restart weather-display.service
+sleep 5
+systemctl is-active --quiet weather-display.service && echo "  weather-display.service running" \
+    || { echo "weather-display.service failed:" >&2; journalctl -u weather-display -n 20 --no-pager >&2; }
+fi
 
 # A newer kernel of the running flavour installed means a reboot is due. The image ships
 # several kernel flavours side by side, so compare within the flavour.
 running=$(uname -r)
 newest=$(ls /lib/modules | grep -- "-${running##*-}\$" | sort -V | tail -1)
-if [ -f /var/run/reboot-required ] || [ "$running" != "$newest" ]; then
+if [ $reboot_needed -eq 1 ] || [ -f /var/run/reboot-required ] || [ "$running" != "$newest" ]; then
     echo "REBOOT NEEDED"
 fi
 echo "provision done"

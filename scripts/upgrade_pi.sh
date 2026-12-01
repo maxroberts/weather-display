@@ -1,8 +1,8 @@
 #!/bin/bash
-# Upgrade the display Pi's OS packages, when the user chooses.
+# Upgrade the display Pi's OS packages now, from the Mac.
 #
-# Automatic upgrades are off on the Pi (hardware/display_pi/rootfs/etc/apt/apt.conf.d/
-# 20auto-upgrades). This runs /usr/local/sbin/weather-display-os-upgrade there through
+# The Pi upgrades itself every night at midnight (weather-display-os-upgrade.timer); this
+# runs an upgrade now. It runs /usr/local/sbin/weather-display-os-upgrade there through
 # sudo -n: provisioning gives the login user a passwordless sudoers rule for that one
 # command, so no password is asked. It runs in the foreground, printing apt-get update
 # and unattended-upgrade's output (Raspbian and Raspberry Pi origins, per

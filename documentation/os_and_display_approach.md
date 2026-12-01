@@ -22,7 +22,8 @@ our own Python program writing to the framebuffer.
   to the screen's framebuffer instead (see below).
 - **Trixie works on this chip: we've seen it.** The BCM2835 is also the chip in the
   Pi Zero W [1]. Your roboscope camera Pi is a Zero W that runs Pi OS Lite 32-bit
-  Trixie, set up the same way as this repo (key-only SSH, manual upgrades) [3].
+  Trixie, set up the same way as this repo (key-only SSH, manual upgrades; this repo
+  later added a nightly run) [3].
   The deploy and upgrade scripts here are adapted from it.
 - **Alternative considered: DietPi.** It's smaller, but it would mean a second set of
   tooling next to roboscope's, for little gain over the setup roboscope already proved

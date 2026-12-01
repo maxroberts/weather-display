@@ -1,0 +1,14 @@
+# weather-display: start weather-display-os-upgrade.service at midnight every day (the
+# Pi's local time). If the Pi was off at midnight, the upgrade waits for the next one
+# (no catch-up at boot, which would slow the boot on one core); the screen shows the
+# days since the last upgrade. Enabled by provision.sh.
+# Deployed from the weather-display repo (hardware/display_pi/rootfs); edit it there, not on the Pi.
+[Unit]
+Description=weather-display nightly OS upgrade at midnight
+
+[Timer]
+OnCalendar=*-*-* 00:00:00
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target

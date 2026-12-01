@@ -2,9 +2,9 @@
 
 Summary:
     Deployed from the weather-display repo (hardware/display_pi/rootfs); edit it there,
-    not on the Pi. Automatic upgrades are off (etc/apt/apt.conf.d/20auto-upgrades), so
-    upgrades happen only when the user runs scripts/upgrade_pi.sh (which runs
-    /usr/local/sbin/weather-display-os-upgrade), and this reminds them to.
+    not on the Pi. The OS upgrades itself every night at midnight
+    (weather-display-os-upgrade.timer runs /usr/local/sbin/weather-display-os-upgrade;
+    scripts/upgrade_pi.sh runs it on demand). This shows whether that is still working.
 
 Details:
     Reads the modification time of STAMP (env WEATHER_DISPLAY_UPGRADE_STAMP overrides
@@ -20,12 +20,12 @@ import os
 import time
 
 STAMP = os.environ.get("WEATHER_DISPLAY_UPGRADE_STAMP", "/var/lib/weather-display/last-os-upgrade")
-WARN_DAYS = 30
+WARN_DAYS = 3  # upgrades run nightly, so 3 days means several have failed
 
 try:
     days = (time.time() - os.path.getmtime(STAMP)) / 86400
 except OSError:
     print("WARNING: no OS upgrade recorded on this Pi; run scripts/upgrade_pi.sh from the Mac")
 else:
-    line = f"{days:.0f} days since the last OS upgrade (scripts/upgrade_pi.sh)"
+    line = f"{days:.0f} days since the last OS upgrade (nightly; log /var/log/weather-display-os-upgrade.log)"
     print(("WARNING: " + line) if days > WARN_DAYS else line)
