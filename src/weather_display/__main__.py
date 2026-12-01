@@ -8,7 +8,7 @@ Summary:
 Details:
     Each redraw reads the framebuffer's live geometry (framebuffer.read_info), fetches the
     readings (weather.fetch, via influx), draws them at that size (weather.draw) and
-    writes the image (framebuffer.show). The footer also shows the days since the Pi's
+    writes the image (framebuffer.show). STATUS also shows the days since the Pi's
     last OS upgrade (weather.read_pi_status, from the upgrade stamp). If the fetch fails
     (no network, InfluxDB down, bad login, missing settings), the screen shows "No
     weather data" and the error rather than old numbers, and the traceback goes to stdout

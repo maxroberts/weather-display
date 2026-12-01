@@ -13,9 +13,10 @@
 # Any other argument is refused (exit 64), since sudo lets the user pass any.
 #
 # One upgrade at a time (flock on LOCK; a second run exits 2). Output goes to the
-# terminal (or the journal, from the timer) and to LOG (replaced by each run). On
-# success it touches STAMP, which drives the "N days since the last OS upgrade" login
-# reminder (upgrade-age.py) and the screen's "Last OS update" footer. Runs at low
+# terminal (or the journal, from the timer) and to LOG (replaced by each run). Only when
+# both steps succeed (every package index downloaded, and unattended-upgrade exited 0)
+# does it touch STAMP, which drives the "N days since the last OS upgrade" login
+# reminder (upgrade-age.py) and the screen's "Last OS update" line. Runs at low
 # CPU and disk priority, so the display keeps updating as well as a Pi 1 can. Prints
 # "REBOOT NEEDED on <host>" when the upgrade asks for one.
 # Exit status: apt's (0 = upgraded), 2 if already running.
@@ -35,8 +36,10 @@ mkdir -p "$(dirname "$STAMP")"
 {
     echo "== $(date -Is) OS upgrade on $(hostname)"
     export DEBIAN_FRONTEND=noninteractive
-    # Waits up to 15 min for the dpkg lock (another apt run).
-    apt-get -o DPkg::Lock::Timeout=900 -q update && unattended-upgrade -v
+    # Waits up to 15 min for the dpkg lock (another apt run). --error-on=any: without it,
+    # apt-get update exits 0 when every download fails (no network; seen 2026-12-01), and
+    # the stamp would claim an upgrade that never checked anything.
+    apt-get -o DPkg::Lock::Timeout=900 -q --error-on=any update && unattended-upgrade -v
 } 2>&1 | tee "$LOG"
 rc=${PIPESTATUS[0]}
 if [ "$rc" -eq 0 ]; then

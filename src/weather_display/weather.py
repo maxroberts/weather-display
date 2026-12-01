@@ -26,22 +26,31 @@ Details:
     says nothing. Each source is judged by its newest reading of any kind (`heard`): the
     station's wind changes every minute or so, so if nothing from it is newer than
     STALE_AFTER (15 min), the station has stopped reporting. A stale source's numbers are
-    drawn grey (no threshold colours) and its footer line says since when, in orange.
+    drawn grey (no threshold colours) and its STATUS line says since when, in orange.
     If InfluxDB can't be reached, `draw` is called with snapshot None and shows the
     error instead of any numbers.
     OS upgrades: the Pi upgrades itself nightly (weather-display-os-upgrade.timer) and
-    touches UPGRADE_STAMP on success. The footer shows the days since then, orange past
+    touches UPGRADE_STAMP on success. STATUS shows the days since then, orange past
     UPGRADE_WARN_DAYS, and "reboot needed" when apt has asked for one (REBOOT_FLAG).
     Times are shown in 12-hour form with AM/PM, in the Pi's local time zone.
     Layout (designed for 800x480; positions scale with the size, fonts with the height):
       top: date and time; left: outdoor temperature large, with feels-like, dew point and
-      humidity; right: four tiles (wind, pressure, rain today, sun); bottom strip: AQI
-      and CO2; footer: each source's last update on the left, the last OS upgrade on the
-      right.
+      humidity; right: four tiles (wind, pressure, rain today, sun). Below a thin line
+      (LINE_Y): two panels, each with a blue label, AIR (AQI over CO2) and, past a thin
+      vertical line AIR_W further right, STATUS (the station's and the air sensor's last
+      updates, the last OS upgrade, and "reboot needed" when due); then two pictures in
+      the bottom-right corner, a 40 nearest the edge and robots left of it, as far from
+      the side edge as from the bottom (images/, made by scripts/make_screen_images.py,
+      cached by `corner_image`; which pictures go in which bottom corner is set by
+      LEFT_PICTURES and RIGHT_PICTURES). A stale
+      source's STATUS line drops its date ("6 days ago") when the full one wouldn't fit
+      the panel. The "No weather data" screen keeps the pictures, the line and STATUS
+      with the OS lines only.
 """
 
 import os
 from dataclasses import dataclass
+from functools import cache
 from datetime import datetime
 from pathlib import Path
 
@@ -60,6 +69,19 @@ STALE_AFTER = 15 * 60  # seconds without any reading before a source counts as s
 UPGRADE_STAMP = Path("/var/lib/weather-display/last-os-upgrade")
 REBOOT_FLAG = Path("/var/run/reboot-required")
 UPGRADE_WARN_DAYS = 3  # upgrades run nightly, so 3 days means several have failed
+
+# Corner pictures: made from assets/ by scripts/make_screen_images.py (black background,
+# PICTURE_H pixels high, the size for a 480-pixel-high screen; its HEIGHT matches).
+# LEFT_PICTURES are drawn from the bottom-left corner rightwards, RIGHT_PICTURES from the
+# bottom-right corner leftwards, PIC_GAP apart; either list may be empty.
+IMAGES = Path(__file__).parent / "images"
+PICTURE_H = 110
+LEFT_PICTURES: list[str] = []
+RIGHT_PICTURES = ["40s.png", "robots.png"]  # the 40 against the edge, robots left of it
+PIC_GAP = 0.01  # between pictures in the same corner, fraction of the width
+LINE_Y = 0.72  # the thin line above the AIR and STATUS panels, as a fraction of the height
+AIR_W = 0.32  # AIR panel width (room for "CO₂ 1234 ppm"), fraction of the width; the
+#               thin vertical line to STATUS follows it
 
 WHITE, GREY, DIM, ORANGE, BLUE = "#ffffff", "#8a8a8a", "#3a3a3a", "#ffa040", "#66b3ff"
 COMPASS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
@@ -100,6 +122,19 @@ class PiStatus:
 
     upgraded: float | None = None
     reboot_needed: bool = False
+
+
+@cache
+def corner_image(name: str, height: int) -> Image.Image:
+    """Corner picture `name` from IMAGES as RGB, scaled to `height` pixels if it isn't already.
+
+    Cached: each redraw reuses the same image. A missing file raises FileNotFoundError
+    (the deploy copies images/ with the code).
+    """
+    img = Image.open(IMAGES / name).convert("RGB")
+    if img.height != height:
+        img = img.resize((round(img.width * height / img.height), height), Image.Resampling.LANCZOS)
+    return img
 
 
 def fetch(config: influx.Config) -> Snapshot:
@@ -186,19 +221,26 @@ def age(seconds: float) -> str:
     return f"{int(seconds // 86400)} days"
 
 
-def status(name: str, heard: int | None, now: float) -> tuple[str, bool]:
-    """Footer text for one source ("Station last update: 3:08 PM") and whether it is fresh."""
+def status(name: str, heard: int | None, now: float, short: bool = False) -> tuple[str, bool]:
+    """STATUS text for one source ("Station last update: 3:08 PM") and whether it is fresh.
+
+    A stale source's text says when and how long ago ("...: Nov 24, 5:04 PM (6 days
+    ago)"), or with `short` only how long ago ("...: 6 days ago"); `draw` uses the short
+    form when the long one won't fit the STATUS panel.
+    """
     label = f"{name} last update:"
     if heard is None:
         return f"{label} none", False
     when = datetime.fromtimestamp(heard)
     if now - heard > STALE_AFTER:
+        if short:
+            return f"{label} {age(now - heard)} ago", False
         return f"{label} {when:%b %-d}, {clock(when)} ({age(now - heard)} ago)", False
     return f"{label} {clock(when)}", True
 
 
 def upgrade_text(pi: PiStatus, now: float) -> tuple[str, bool]:
-    """Footer text for the last OS upgrade ("Last OS update: 2 days ago") and whether it's recent."""
+    """STATUS text for the last OS upgrade ("Last OS update: 2 days ago") and whether it's recent."""
     if pi.upgraded is None:
         return "Last OS update: none recorded", False
     days = max(0, int((now - pi.upgraded) // 86400))
@@ -211,8 +253,8 @@ def draw(size: tuple[int, int], snapshot: Snapshot | None, now: datetime, error:
 
     `snapshot` None means the readings couldn't be fetched: the screen then shows the
     time and `error` instead of numbers. `now` is the local time shown and used for
-    staleness. `pi` (default: nothing recorded) fills the OS-upgrade footer, which is
-    drawn on both screens.
+    staleness. `pi` (default: nothing recorded) fills the OS-upgrade lines of the STATUS
+    panel, which is drawn on both screens.
     """
     w, h = size
     X = lambda f: round(w * f)  # noqa: E731 - fraction of the width to pixels
@@ -225,24 +267,59 @@ def draw(size: tuple[int, int], snapshot: Snapshot | None, now: datetime, error:
     d.text((X(0.03), Y(0.06)), f"{now:%a %-d %b}", font=F(28), fill=GREY, anchor="lm")
     d.text((X(0.97), Y(0.06)), clock(now), font=F(34, True), fill=WHITE, anchor="rm")
 
-    # Footer, right: the last OS upgrade, and a reboot reminder below it if one is due.
+    # Bottom section, below the line at LINE_Y: LEFT_PICTURES in the bottom-left corner
+    # and RIGHT_PICTURES in the bottom-right, with equal space above and below, and as
+    # far from the side edge as from the bottom (`margin`). Between them, two panels: AIR
+    # (AQI, CO2) from `air_x`, a thin vertical line AIR_W further right, then STATUS (last
+    # updates) from `status_x` to `status_end`. Each panel has a blue label on its first row.
+    pic_h = round(PICTURE_H * h / 480)
+    line_y = Y(LINE_Y)
+    pic_y = line_y + (h - line_y - pic_h) // 2
+    margin = h - (pic_y + pic_h)  # 12 px on the 800x480 screen
+    x_left, x_right = margin, w - margin  # free space runs between them
+    for name in LEFT_PICTURES:
+        pic = corner_image(name, pic_h)
+        img.paste(pic, (x_left, pic_y))
+        x_left += pic.width + X(PIC_GAP)
+    for name in RIGHT_PICTURES:
+        pic = corner_image(name, pic_h)
+        x_right -= pic.width
+        img.paste(pic, (x_right, pic_y))
+        x_right -= X(PIC_GAP)
+    # Text keeps the usual 0.03 side margin where there's no picture.
+    air_x = max(x_left - X(PIC_GAP) + X(0.02), X(0.03)) if LEFT_PICTURES else X(0.03)
+    status_end = min(x_right + X(PIC_GAP) - X(0.02), X(0.97)) if RIGHT_PICTURES else X(0.97)
+    divider_x = air_x + X(AIR_W)
+    status_x = divider_x + X(0.03)
+    label_y = Y(0.755)
+    d.line([(X(0.03), line_y), (X(0.97), line_y)], fill=DIM, width=2)
+    d.text((status_x, label_y), "STATUS", font=F(18, True), fill=BLUE, anchor="lm")
+
+    def status_lines(lines: list[tuple[str, bool]]) -> None:
+        """Draw STATUS lines (text, fresh) top to bottom: grey if fresh, else orange."""
+        for i, (text, ok) in enumerate(lines):
+            d.text((status_x, Y(0.805 + 0.046 * i)), text, font=F(17), fill=GREY if ok else ORANGE, anchor="lm")
+
+    # The Pi's upkeep, last in STATUS: the last OS upgrade, and a reboot reminder if due.
     pi = pi or PiStatus()
-    os_text, os_ok = upgrade_text(pi, t)
-    os_lines = [(os_text, GREY if os_ok else ORANGE)]
-    if pi.reboot_needed:
-        os_lines.append(("reboot needed", ORANGE))
-    ys = [0.94] if len(os_lines) == 1 else [0.915, 0.965]
-    for (text, colour), y in zip(os_lines, ys):
-        d.text((X(0.97), Y(y)), text, font=F(17), fill=colour, anchor="rm")
+    upkeep = [upgrade_text(pi, t)] + ([("reboot needed", False)] if pi.reboot_needed else [])
 
     if snapshot is None:
         d.text((X(0.5), Y(0.42)), "No weather data", font=F(56, True), fill=ORANGE, anchor="mm")
         d.multiline_text((X(0.5), Y(0.6)), error[:120] or "InfluxDB unreachable", font=F(22),
                          fill=GREY, anchor="mm", align="center")
+        status_lines(upkeep)
         return img
 
-    station_text, station_ok = status("Station", snapshot.heard(STATION), t)
-    air_text, air_ok = status("Air", snapshot.heard(AIR), t)
+    # Each source's last update, in the short form if the long one won't fit the panel.
+    room = status_end - status_x
+
+    def source_status(name: str, heard: int | None) -> tuple[str, bool]:
+        text, ok = status(name, heard, t)
+        return status(name, heard, t, short=True) if d.textlength(text, font=F(17)) > room else (text, ok)
+
+    station_text, station_ok = source_status("Station", snapshot.heard(STATION))
+    air_text, air_ok = source_status("Air", snapshot.heard(AIR))
     main = WHITE if station_ok else GREY
     s = lambda name: snapshot.value(STATION, name)  # noqa: E731
     # Threshold colours only for fresh data; stale numbers stay grey.
@@ -271,18 +348,17 @@ def draw(size: tuple[int, int], snapshot: Snapshot | None, now: datetime, error:
         d.text((x0, y0 + Y(0.06)), big, font=F(38, True), fill=colour)
         d.text((x0, y0 + Y(0.165)), detail, font=F(20), fill=main)
 
-    # Bottom strip: air quality. The AQI is rounded first, so its colour matches the number shown.
-    d.line([(X(0.03), Y(0.72)), (X(0.97), Y(0.72))], fill=DIM, width=2)
+    # AIR panel: AQI over CO2. The AQI is rounded first, so its colour matches the number shown.
+    d.line([(divider_x, line_y + Y(0.03)), (divider_x, h - Y(0.03))], fill=DIM, width=2)
     a = lambda name: snapshot.value(AIR, name)  # noqa: E731
     index = aqi(a("pm2_5"))
     index = None if index is None else round(index)
-    air = WHITE if air_ok else GREY
-    d.text((X(0.03), Y(0.81)), "AIR", font=F(18, True), fill=BLUE, anchor="lm")
-    d.text((X(0.13), Y(0.81)), f"AQI {fmt(index)}", font=F(30, True),
+    d.text((air_x, label_y), "AIR", font=F(18, True), fill=BLUE, anchor="lm")
+    d.text((air_x, Y(0.835)), f"AQI {fmt(index)}", font=F(30, True),
            fill=colour_for(index, AQI_STEPS) if air_ok else GREY, anchor="lm")
-    d.text((X(0.58), Y(0.81)), f"CO₂ {fmt(a('carbon_dioxide'))} ppm", font=F(30, True), fill=air, anchor="lm")
+    d.text((air_x, Y(0.925)), f"CO₂ {fmt(a('carbon_dioxide'))} ppm", font=F(30, True),
+           fill=WHITE if air_ok else GREY, anchor="lm")
 
-    # Footer, left: when each source last reported; stale ones in orange.
-    d.text((X(0.03), Y(0.915)), station_text, font=F(17), fill=GREY if station_ok else ORANGE, anchor="lm")
-    d.text((X(0.03), Y(0.965)), air_text, font=F(17), fill=GREY if air_ok else ORANGE, anchor="lm")
+    # STATUS panel: when each source last reported (stale ones orange), then the upkeep.
+    status_lines([(station_text, station_ok), (air_text, air_ok)] + upkeep)
     return img

@@ -19,9 +19,9 @@ needed (USB gadget link, maintenance yielding, Bluetooth; the B+ has no Bluetoot
 | `rootfs/etc/ssh/sshd_config.d/10-weather-display-keyonly.conf` | Key-only SSH, no root login (overrides the Imager's `50-cloud-init.conf`). |
 | `rootfs/etc/apt/apt.conf.d/20auto-upgrades` | apt's own automatic update and upgrade **off**: they run at random times, and on one 700 MHz core a run stalls the display for minutes. The nightly timer below runs the upgrade at midnight instead. |
 | `rootfs/etc/apt/apt.conf.d/52weather-display-unattended-upgrades` | The upgrade's policy: the Raspbian and Raspberry Pi origins (the stock config matches only Debian, which 32-bit Pi OS doesn't use). No automatic reboot. |
-| `rootfs/usr/local/sbin/weather-display-os-upgrade` | The OS upgrade (`run`: `apt-get update` + `unattended-upgrade` at low priority, one at a time; log `/var/log/weather-display-os-upgrade.log`; touches the stamp `/var/lib/weather-display/last-os-upgrade` on success). `provision.sh` adds `/etc/sudoers.d/weather-display-os-upgrade`, so `max` can run this one command as root with no password. |
+| `rootfs/usr/local/sbin/weather-display-os-upgrade` | The OS upgrade (`run`: `apt-get update` + `unattended-upgrade` at low priority, one at a time; log `/var/log/weather-display-os-upgrade.log`; touches the stamp `/var/lib/weather-display/last-os-upgrade` only on success, which needs every package index downloaded: `apt-get update --error-on=any`, since plain `apt-get update` exits 0 with no network). `provision.sh` adds `/etc/sudoers.d/weather-display-os-upgrade`, so `max` can run this one command as root with no password. |
 | `rootfs/etc/systemd/system/weather-display-os-upgrade.timer`, `.service` | Runs `weather-display-os-upgrade run` every night at midnight (Pi local time, America/Los_Angeles). No catch-up at boot if the Pi was off. Never reboots. Enabled by `provision.sh`. |
-| `rootfs/etc/update-motd.d/95-weather-display-upgrade-age`, `rootfs/usr/local/lib/weather-display/upgrade-age.py` | Prints "N days since the last OS upgrade" at each SSH login. It's a WARNING past 3 days (several nightly runs missed), or when no upgrade is recorded. The screen's footer shows the same days, and "reboot needed" when apt asks for one. |
+| `rootfs/etc/update-motd.d/95-weather-display-upgrade-age`, `rootfs/usr/local/lib/weather-display/upgrade-age.py` | Prints "N days since the last OS upgrade" at each SSH login. It's a WARNING past 3 days (several nightly runs missed), or when no upgrade is recorded. The screen's STATUS panel shows the same days, and "reboot needed" when apt asks for one. |
 | `rootfs/etc/rpi/swap.conf.d/90-weather-display.conf` | Swap to zram only, no swap file (faster boot, fewer SD writes). |
 | `rootfs/etc/modprobe.d/90-weather-display-blacklist.conf` | Camera, video-codec and firmware-audio drivers not loaded (`bcm2835_v4l2`, `bcm2835_isp`, `bcm2835_codec`, `snd_bcm2835`). The other `snd_*` modules stay: the `vc4` display driver depends on them. |
 | `rootfs/etc/systemd/system/weather-display.service` | The display: `python3 -m weather_display` as `max` (video group) from `/opt/weather-display`, restarted on failure. Logs: `journalctl -u weather-display`. |
@@ -96,14 +96,32 @@ Current card: Kingston Canvas Select Plus 32 GB (A1, U1, V10; reports `SD32G`, m
 Boot time is the same as on the old card (~1:40), so it's limited by the CPU, not the card.
 
 ## Not done yet
-- **The Wi-Fi link is erratic (seen 2026-11-30, after the OS upgrade, not yet
-  diagnosed).** From the Mac, pings to the Pi averaged ~250 ms with spikes over 1 s and
-  up to 5% loss, against under 1 ms to the router and dax-mini; SSH transfers over
-  ~60 KB often stalled (so did `scp`). Signal was strong (−44 dBm), power save off, no
-  under-voltage. The Pi's own pings to the router were better (11 ms average). The
-  dongle is an Edimax EW-7811Un (RTL8188CUS, driver rtl8192cu). The display's queries
-  are small and worked; deploys of small files work. Candidates not yet tested: the
-  dongle or its driver, interference, the access point.
+- **The Wi-Fi link is erratic: the Pi's sending side (seen 2026-11-30; cause narrowed,
+  not fixed).** The dongle is an Edimax EW-7811Un (RTL8188CUS, USB ID `7392:7811`,
+  driver `rtl8192cu`). Findings from the evening of 2026-11-30:
+  - The problem is the Pi's own radio link, not the network: the Pi's pings to the
+    router varied between ~30 ms and ~1 s average from run to run, with stalls of 2–3 s
+    and a few % loss. The Mac (wired) reaches the router and dax-mini in under 2 ms.
+    Most of the LAN's other wireless clients averaged 15–45 ms at the same time.
+  - Big packets fail: pings from the Pi to the router lost 3% at 56 and 500 bytes, 53%
+    at 1000, and 90% at 1200, with round trips up to 15 s (a deep, slowly draining
+    send queue). Bulk sends from the Pi stall: 200 KB to the Mac took ~50 s or hung
+    long enough for SSH to time out. Sends to the Pi do better (200 KB in 13 s).
+  - Not the cause: signal (−44 dBm, channel 3), under-voltage (`throttled=0x0`), CPU
+    (load ~0.7 during stalls), periodic events (the stalls come at random times).
+    No disconnects in the kernel log, and no send errors in the interface counters.
+  - The newer driver `rtl8xxxu` is in this kernel but doesn't claim `7392:7811`: the
+    RTL8188CUS IDs are behind `CONFIG_RTL8XXXU_UNTESTED`, which is off. So it can't be
+    tried without a custom kernel. It does claim `7392:b811`, the EW-7811Un **V2**
+    (RTL8188EUS).
+  - This kernel has no mac80211 debugfs and `iw` isn't installed, so retry counts, the
+    send rate and the actual power-save state can't be read. NetworkManager's
+    power-save setting is at its default (no override).
+  - Effect on the display: small queries mostly get through; one fetch failed ("No
+    route to host", 18:04) between 13:34 and 19:55. Deploys of small files work.
+  - Next steps, most to least reliable: an Ethernet cable (the B+ has a port); a
+    different dongle that mainline handles well (e.g. the EW-7811Un V2); moving the
+    dongle away from the Pi on a USB extension, to test for local interference.
 - The kernel re-reads the screen's invalid EDID every 10 s (two log lines each time;
   507 lines in 1.5 h). Possibly stopped by forcing the connector on (`D` on the
   `video=` option); not tried.
@@ -125,8 +143,13 @@ Boot time is the same as on the old card (~1:40), so it's limited by the CPU, no
   0.83 s, draw 0.26 s, encode 0.23 s), plus 3 s of imports at service start. Boot 1:38.
 - InfluxDB login: `/etc/weather-display/env` (root, mode 600), installed from the repo's
   `.env` by the deploy.
-- On Wi-Fi through a USB dongle (wlan0, 192.168.0.158), from the NetworkManager keyfile
-  `wifi-<SSID>.nmconnection`. If the screen is powered from a Pi USB port, the dongle
+- On Wi-Fi through a USB dongle (wlan0), from the NetworkManager keyfile
+  `wifi-<SSID>.nmconnection`, at the fixed address 192.168.0.158 (set by `provision.sh`
+  since 2026-12-01, so a dongle swap doesn't move the Pi; gateway and DNS 192.168.0.1).
+  The router doesn't know it's taken: reserve it there to be safe. Since 2026-12-01 a
+  Broadcom BCM43143 dongle (`brcmfmac`), under test; an Ethernet cable is also plugged
+  in for debugging (192.168.0.182 by DHCP), and while it is, the Pi sends its traffic
+  over the cable. If the screen is powered from a Pi USB port, the dongle
   shares the B+'s USB current limit with it; no power warnings seen so far.
 - OS upgrade: run on the new card 2026-11-30 (passwordless sudo rule works; both
   Raspberry Pi origins allowed; nothing to upgrade; the stamp is set). Nightly timer

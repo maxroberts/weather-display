@@ -45,6 +45,9 @@ On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
     Pi and runs `provision.sh` with sudo, which installs `.env` as the root-only
     `/etc/weather-display/env` that the service loads.
   - `upgrade_pi.sh` runs `weather-display-os-upgrade` on the Pi over SSH.
+  - `make_screen_images.py` makes the screen's two corner pictures
+    (`src/weather_display/images/`) from the transparent cut-outs in `assets/`: cropped,
+    put on black, scaled to 110 px high. Rerun it after changing an original.
 - **`src/weather_display/`**: the display software, run on the Pi by
   `weather-display.service` as `python3 -m weather_display` (system python3 with apt's
   Pillow, not uv: ARMv6 wheels would have to be compiled on the Pi; so stdlib + Pillow
@@ -59,9 +62,11 @@ On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
      Quality", and the AQI uses that dashboard's formula. Home Assistant writes only
      on change, so each source is judged by its newest reading of any kind; after 15
      min of silence its numbers go grey and its "last update" line says since when.
-     The footer also shows the days since the Pi's last OS upgrade (and "reboot
-     needed"). If the fetch fails, the screen shows "No weather data" and the error
-     instead of numbers.
+     Below a thin line, two panels: AIR (AQI, CO₂) and STATUS (each source's last
+     update, the days since the Pi's last OS upgrade, and "reboot needed"), then two
+     small pictures in the bottom-right corner (robots, then a 40 nearest the edge),
+     as far from the side edge as from the bottom. If the fetch fails, the screen shows
+     "No weather data" and the error instead of numbers.
   3. `framebuffer.show` writes the image to `/dev/fb0` (RGB565, packed with Pillow's
      C code).
   On the Pi 1 this takes about 1.3 s (fetch 0.8, draw 0.3, encode 0.2), plus 3 s of

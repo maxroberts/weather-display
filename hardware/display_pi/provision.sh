@@ -47,7 +47,10 @@
 #      keyfile. On roboscope's Zero this saved ~55 s of every boot. Known gap: the
 #      Imager's eth0 netplan profile is moved aside too (to /root/netplan-backup) but
 #      not converted; NetworkManager's automatic wired connection is relied on if a
-#      cable is ever plugged in (not tested). Does nothing on an Ethernet-only setup.
+#      cable is ever plugged in (works: used for debugging 2026-12-01). Does nothing on
+#      an Ethernet-only setup. Then gives every Wi-Fi connection the fixed address
+#      WIFI_ADDRESS (192.168.0.158, the ssh alias's), whichever dongle is plugged in;
+#      it takes effect at the next connection (reboot).
 #   6. The screen (skipped with --base-only): installs python3-pil (Pillow, for drawing;
 #      from apt because ARMv6 wheels would have to be compiled here) and
 #      fonts-dejavu-core (the screen's font). Adds kernel command-line options (/boot/firmware/cmdline.txt, from
@@ -71,6 +74,10 @@ BASE_ONLY=0; [ "${1:-}" = "--base-only" ] && BASE_ONLY=1
 cd "$(dirname "$0")"
 [ "$(id -u)" -eq 0 ] || { echo "run as root (sudo)" >&2; exit 1; }
 PI_USER=${SUDO_USER:-max}
+# The Pi's fixed Wi-Fi address and the router (gateway and DNS); see the Wi-Fi step.
+WIFI_ADDRESS=192.168.0.158/24
+WIFI_GATEWAY=192.168.0.1
+WIFI_DNS=192.168.0.1
 export DEBIAN_FRONTEND=noninteractive
 reboot_needed=0
 
@@ -193,6 +200,21 @@ else
     echo "  no Imager Wi-Fi config in netplan (already moved, or Ethernet only); nothing to do"
 fi
 shopt -u nullglob
+
+echo "== Wi-Fi: fixed address $WIFI_ADDRESS"
+# The Mac reaches the Pi at this address (ssh alias rpi-weather-display). With DHCP each
+# dongle gets its own address (the router goes by the dongle's MAC), so swapping
+# dongles moved the Pi (2026-12-01). Set on every Wi-Fi connection; gateway and DNS are
+# the router's. The router still hands out addresses from the same range, so it could
+# give this one to another device: reserving it in the router stops that. Applied at the
+# next connection (reboot, or `nmcli connection up <name>`), not now, since that would
+# cut off a deploy running over Wi-Fi.
+nmcli -t -f NAME,TYPE connection show | while IFS=: read -r name type; do
+    [ "$type" = 802-11-wireless ] || continue
+    nmcli connection modify "$name" ipv4.method manual ipv4.addresses "$WIFI_ADDRESS" \
+        ipv4.gateway "$WIFI_GATEWAY" ipv4.dns "$WIFI_DNS"
+    echo "  $name: $WIFI_ADDRESS (from its next connection)"
+done
 
 if [ $BASE_ONLY -eq 1 ]; then
     echo "== screen: skipped (--base-only)"

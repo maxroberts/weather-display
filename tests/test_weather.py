@@ -8,11 +8,13 @@ Details:
       - `latest` sends basic auth and a GROUP BY entity_id query, and returns
         {entity_id: (time, value)}; an error in the response raises InfluxError;
       - Snapshot.heard is a source's newest reading; status ("<Source> last update: ...")
-        marks a source stale after STALE_AFTER; compass, age and the 12-hour clock
-        format as shown on screen;
+        marks a source stale after STALE_AFTER, with a short form for a narrow STATUS panel;
+        compass, age and the 12-hour clock format as shown on screen;
+      - the corner pictures exist at the height scripts/make_screen_images.py makes,
+        with a black background, and rescale for other screen heights;
       - the AQI matches the dashboard's formula at band edges and midpoints, and the
         temperature, UV and AQI colours follow the dashboard's thresholds;
-      - the OS-upgrade footer reads the stamp and reboot flag and counts whole days;
+      - the OS-upgrade STATUS lines read the stamp and reboot flag and counts whole days;
       - `draw` returns a full-size image with data, stale data and no data;
       - `python -m weather_display --once --env-file` fetches from the fake server and
         writes a full frame; with the server unreachable it still writes a frame (the
@@ -128,6 +130,24 @@ def test_snapshot_and_status():
     text, ok = weather.status("Air", NOW - 6 * 86400, NOW)
     assert not ok and text.startswith("Air last update: ") and text.endswith("(6 days ago)")
     assert weather.status("Air", None, NOW) == ("Air last update: none", False)
+    assert weather.status("Air", NOW - 6 * 86400, NOW, short=True) == ("Air last update: 6 days ago", False)
+    # `short` only changes a stale source's text.
+    assert weather.status("Station", NOW - 20, NOW, short=True) == weather.status("Station", NOW - 20, NOW)
+
+
+def test_corner_images():
+    """The corner pictures exist at the 480-high size the make script writes, and rescale."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("make_screen_images",
+                                                  weather.IMAGES.parents[2] / "scripts/make_screen_images.py")
+    make = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(make)
+    assert make.HEIGHT == weather.PICTURE_H
+    for name in ("robots.png", "40s.png"):
+        img = weather.corner_image(name, weather.PICTURE_H)
+        assert img.mode == "RGB" and img.height == weather.PICTURE_H
+        assert img.getpixel((0, 0)) == (0, 0, 0)  # background made black, not white
+        assert weather.corner_image(name, 55).height == 55
 
 
 @pytest.mark.parametrize("pm,index", [

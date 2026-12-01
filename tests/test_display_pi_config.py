@@ -8,7 +8,8 @@ Details:
         days or when no upgrade is recorded (run as a subprocess, with the stamp path
         overridden by WEATHER_DISPLAY_UPGRADE_STAMP);
       - weather-display-os-upgrade refuses any argument but `run` (exit 64), and refuses
-        to run as non-root (exit 1). Its real work is checked on the Pi;
+        to run as non-root (exit 1), and touches the stamp only after an update in which
+        every download succeeded (--error-on=any). Its real work is checked on the Pi;
       - the shell scripts pass `bash -n` (syntax);
       - the files that run on the Pi are executable in the repo, since provision.sh
         sets modes by path but deploy rsyncs with -a;
@@ -83,6 +84,18 @@ def test_upgrade_command_refuses(args, code):
     rc = subprocess.run(["bash", str(UPGRADE_CMD), *args], capture_output=True,
                         timeout=20).returncode
     assert rc == code
+
+
+def test_upgrade_stamp_needs_complete_index_download():
+    """apt-get update runs with --error-on=any, so a failed download fails the run.
+
+    Without it apt-get update exits 0 when the mirrors are unreachable (checked on the
+    Pi, apt 3.0.4: 0 without, 100 with), and the stamp is touched after an upgrade that
+    checked nothing (seen 2026-12-01). The stamp is touched only in the rc == 0 branch.
+    """
+    text = UPGRADE_CMD.read_text()
+    assert "-q --error-on=any update && unattended-upgrade" in text
+    assert text.index('if [ "$rc" -eq 0 ]; then') < text.index('touch "$STAMP"')
 
 
 @pytest.mark.parametrize("script", SHELL_SCRIPTS, ids=lambda p: p.name)

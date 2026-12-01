@@ -23,7 +23,8 @@ Pillow. See [os_and_display_approach.md](os_and_display_approach.md).
    schema. Shown: temperature, feels-like, dew point, humidity, wind (speed, direction,
    gust), pressure, rain today and its rate, UV and irradiance, AQI (from PM2.5) and
    CO2. First review (2026-11-30): temperature, UV and AQI coloured and the AQI
-   computed as in the user's Grafana dashboard; "last update" lines on the left of the
-   footer and days since the last OS upgrade on the right; 12-hour AM/PM times; OS
-   upgrades nightly at midnight. Other readings exist (indoor temperature and humidity,
-   monthly rain, PM1/PM10, VOC and NOx indices).
+   computed as in the user's Grafana dashboard; "last update" lines and days since the
+   last OS upgrade; 12-hour AM/PM times; OS upgrades nightly at midnight. Then
+   (2026-12-01): two pictures in the bottom-right corner, and the bottom split into AIR
+   and STATUS panels. Other readings exist (indoor temperature and humidity, monthly
+   rain, PM1/PM10, VOC and NOx indices).
