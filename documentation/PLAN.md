@@ -26,5 +26,7 @@ Pillow. See [os_and_display_approach.md](os_and_display_approach.md).
    computed as in the user's Grafana dashboard; "last update" lines and days since the
    last OS upgrade; 12-hour AM/PM times; OS upgrades nightly at midnight. Then
    (2026-12-01): two pictures in the bottom-right corner, and the bottom split into AIR
-   and STATUS panels. Other readings exist (indoor temperature and humidity, monthly
+   and STATUS panels; light mode between sunrise and sunset and dark mode otherwise,
+   from Home Assistant's sun times (always on, no night blanking: the user's choice).
+   Other readings exist (indoor temperature and humidity, monthly
    rain, PM1/PM10, VOC and NOx indices).

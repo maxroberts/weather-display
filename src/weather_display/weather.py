@@ -4,9 +4,10 @@ Summary:
     Stage 3's picture (documentation/PLAN.md). `fetch(config)` gets a Snapshot of the
     latest readings from the Ambient Weather station and the AirGradient (via
     weather_display.influx); `read_pi_status()` reads when the Pi's OS was last upgraded;
-    `draw(size, snapshot, now, ...)` turns them into a Pillow image.
-    weather_display.__main__ calls these every minute and shows the image with
-    weather_display.framebuffer.
+    `draw(size, snapshot, now, ..., theme)` turns them into a Pillow image, in light or
+    dark mode. `fetch_sun(config)` gets Home Assistant's next sunrise and sunset, and
+    `theme_for(sun, now)` picks the mode from them. weather_display.__main__ calls these
+    every minute (the sun hourly) and shows the image with weather_display.framebuffer.
 
 Details:
     Sensors (Home Assistant entity ids, found in the homeassistant database 2026-11-30):
@@ -15,10 +16,18 @@ Details:
       - AIR "o_1pst_*": the AirGradient (Open Air model O-1PST): PM2.5 (µg/m³, shown as
         an AQI) and CO2 (ppm). It sent nothing from 2026-11-24 17:04 until about 15:00
         on 2026-11-30 (a gap on its side; a gap like that shows on screen as stale).
+    Modes (since 2026-12-01): LIGHT between sunrise and sunset, DARK otherwise, each a
+    Theme (background, text and line colours, and Grafana's named colours in that
+    theme's palette). Dark is the original look; light is Grafana's light theme (white,
+    with its text and border greys and light-palette colours; sources at the Theme
+    constants). Day or night: the next sunset comes before the next sunrise, using
+    Home Assistant's `sensor.sun_next_rising` and `sensor.sun_next_setting` (text states,
+    ISO UTC times); times that have passed (stale data) are moved on by whole days
+    (`is_daytime`). With no sun times at all, the screen is dark.
     Colours copied from the user's Grafana dashboard "Cynthia Ave Air Quality" (export
     of 2026-11-30): its gauge thresholds for temperature, UV index and PM2.5 AQI
-    (TEMP_STEPS, UV_STEPS, AQI_STEPS), with Grafana's dark-theme hex values for its
-    named colours (from Grafana's createVisualizationColors.ts). The dashboard's
+    (TEMP_STEPS, UV_STEPS, AQI_STEPS), as Grafana colour names that each Theme maps to
+    its palette's hex values (from Grafana's createVisualizationColors.ts). The dashboard's
     temperature gauge reads the AirGradient's temperature; here the same thresholds
     colour the station's outdoor temperature. The AQI is the dashboard's own formula
     (`aqi`), not a fresh reading of the EPA tables.
@@ -40,8 +49,9 @@ Details:
       vertical line AIR_W further right, STATUS (the station's and the air sensor's last
       updates, the last OS upgrade, and "reboot needed" when due); then two pictures in
       the bottom-right corner, a 40 nearest the edge and robots left of it, as far from
-      the side edge as from the bottom (images/, made by scripts/make_screen_images.py,
-      cached by `corner_image`; which pictures go in which bottom corner is set by
+      the side edge as from the bottom (images/, transparent cut-outs made by
+      scripts/make_screen_images.py, put on the mode's background and cached by
+      `corner_image`; which pictures go in which bottom corner is set by
       LEFT_PICTURES and RIGHT_PICTURES). A stale
       source's STATUS line drops its date ("6 days ago") when the full one wouldn't fit
       the panel. The "No weather data" screen keeps the pictures, the line and STATUS
@@ -70,8 +80,8 @@ UPGRADE_STAMP = Path("/var/lib/weather-display/last-os-upgrade")
 REBOOT_FLAG = Path("/var/run/reboot-required")
 UPGRADE_WARN_DAYS = 3  # upgrades run nightly, so 3 days means several have failed
 
-# Corner pictures: made from assets/ by scripts/make_screen_images.py (black background,
-# PICTURE_H pixels high, the size for a 480-pixel-high screen; its HEIGHT matches).
+# Corner pictures: made from assets/ by scripts/make_screen_images.py (transparent
+# background, put on the mode's background by corner_image; PICTURE_H pixels high, the size for a 480-pixel-high screen; its HEIGHT matches).
 # LEFT_PICTURES are drawn from the bottom-left corner rightwards, RIGHT_PICTURES from the
 # bottom-right corner leftwards, PIC_GAP apart; either list may be empty.
 IMAGES = Path(__file__).parent / "images"
@@ -83,20 +93,67 @@ LINE_Y = 0.72  # the thin line above the AIR and STATUS panels, as a fraction of
 AIR_W = 0.32  # AIR panel width (room for "CO₂ 1234 ppm"), fraction of the width; the
 #               thin vertical line to STATUS follows it
 
-WHITE, GREY, DIM, ORANGE, BLUE = "#ffffff", "#8a8a8a", "#3a3a3a", "#ffa040", "#66b3ff"
 COMPASS = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
            "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
 
-# Grafana's named colours, dark theme (grafana/grafana, packages/grafana-data/src/themes/
-# createVisualizationColors.ts, read 2026-11-30).
-G_GREEN, G_BLUE, G_ORANGE, G_RED, G_YELLOW = "#73BF69", "#5794F2", "#FF9830", "#F2495C", "#FADE2A"
-G_SUPER_LIGHT_YELLOW, G_DARK_RED, G_SEMI_DARK_PURPLE = "#FFF899", "#C4162A", "#A352CC"
-# Threshold steps as in the dashboard: (lowest value, colour); a value takes the colour
-# of the last step it reaches (Grafana's absolute thresholds: value >= step).
-TEMP_STEPS = [(None, G_BLUE), (65, G_GREEN), (80, G_ORANGE), (90, G_RED)]  # °F
-UV_STEPS = [(None, G_GREEN), (2, G_YELLOW), (4, G_ORANGE), (6, G_RED)]
-AQI_STEPS = [(None, G_GREEN), (51, G_SUPER_LIGHT_YELLOW), (101, "#EAB839"), (151, "#EF843C"),
-             (201, G_DARK_RED), (251, G_SEMI_DARK_PURPLE)]
+# Home Assistant's sun entities (text state: an ISO UTC time), for light/dark mode.
+SUN_RISING, SUN_SETTING = "sensor.sun_next_rising", "sensor.sun_next_setting"
+DAY = 86400
+
+
+@dataclass(frozen=True)
+class Theme:
+    """The screen's colours for one mode.
+
+    background, text (main numbers and text), secondary (dates, details, fresh STATUS
+    lines, stale numbers), line (the thin dividers), warn (stale or overdue STATUS lines,
+    "No weather data"), label (the panel and tile labels), and `hues`: Grafana's named
+    colours (as used by the dashboard's thresholds) in this mode's palette.
+    """
+
+    background: str
+    text: str
+    secondary: str
+    line: str
+    warn: str
+    label: str
+    hues: dict[str, str]
+
+    def colour(self, name: str) -> str:
+        """Hex for a threshold colour: a Grafana colour name, "text", or a "#rrggbb" as is."""
+        if name.startswith("#"):
+            return name
+        return self.text if name == "text" else self.hues[name]
+
+
+def over_white(rgb: tuple[int, int, int], alpha: float) -> str:
+    """Hex of colour `rgb` at opacity `alpha` on white (Grafana gives its light greys this way)."""
+    return "#" + "".join(f"{round(c * alpha + 255 * (1 - alpha)):02x}" for c in rgb)
+
+
+# Dark mode: the screen's original colours (stage 3). Its hues are Grafana's dark-theme
+# named colours (grafana/grafana, packages/grafana-data/src/themes/
+# createVisualizationColors.ts, getDarkHues; read 2026-11-30, rechecked 2026-12-01).
+DARK = Theme("#000000", "#ffffff", "#8a8a8a", "#3a3a3a", "#ffa040", "#66b3ff", {
+    "blue": "#5794F2", "green": "#73BF69", "orange": "#FF9830", "red": "#F2495C", "yellow": "#FADE2A",
+    "super-light-yellow": "#FFF899", "dark-red": "#C4162A", "semi-dark-purple": "#A352CC"})
+# Light mode: Grafana's light theme (same repo, read 2026-12-01): createColors.ts's
+# LightColors (background.primary white; text.primary rgba(36, 41, 46, 1), text.secondary
+# at 0.75; border.medium at 0.3; primary.text #1f62e0 for labels; warning.text #B04E0C)
+# and createVisualizationColors.ts's getLightHues.
+GRAFANA_LIGHT_TEXT = (36, 41, 46)
+LIGHT = Theme("#ffffff", over_white(GRAFANA_LIGHT_TEXT, 1), over_white(GRAFANA_LIGHT_TEXT, 0.75),
+              over_white(GRAFANA_LIGHT_TEXT, 0.3), "#B04E0C", "#1F62E0", {
+    "blue": "#3274D9", "green": "#56A64B", "orange": "#FF780A", "red": "#E02F44", "yellow": "#F2CC0C",
+    "super-light-yellow": "#FFEE52", "dark-red": "#AD0317", "semi-dark-purple": "#8F3BB8"})
+
+# Threshold steps as in the dashboard: (lowest value, colour name); a value takes the
+# colour of the last step it reaches (Grafana's absolute thresholds: value >= step). The
+# dashboard gives two AQI steps as raw hex, which Grafana shows the same in both themes.
+TEMP_STEPS = [(None, "blue"), (65, "green"), (80, "orange"), (90, "red")]  # °F
+UV_STEPS = [(None, "green"), (2, "yellow"), (4, "orange"), (6, "red")]
+AQI_STEPS = [(None, "green"), (51, "super-light-yellow"), (101, "#EAB839"), (151, "#EF843C"),
+             (201, "dark-red"), (251, "semi-dark-purple")]
 
 
 @dataclass(frozen=True)
@@ -124,17 +181,59 @@ class PiStatus:
     reboot_needed: bool = False
 
 
-@cache
-def corner_image(name: str, height: int) -> Image.Image:
-    """Corner picture `name` from IMAGES as RGB, scaled to `height` pixels if it isn't already.
+@dataclass(frozen=True)
+class SunTimes:
+    """Home Assistant's next sunrise and sunset when last fetched (Unix times)."""
 
-    Cached: each redraw reuses the same image. A missing file raises FileNotFoundError
-    (the deploy copies images/ with the code).
+    rising: float
+    setting: float
+
+
+@cache
+def corner_image(name: str, height: int, background: str = DARK.background) -> Image.Image:
+    """Corner picture `name` from IMAGES on `background`, as RGB, `height` pixels high.
+
+    The files keep their transparency (scripts/make_screen_images.py), so the picture
+    suits either mode. Cached per name, height and background: each redraw reuses the
+    same image. A missing file raises FileNotFoundError (the deploy copies images/ with
+    the code).
     """
-    img = Image.open(IMAGES / name).convert("RGB")
+    img = Image.open(IMAGES / name).convert("RGBA")
     if img.height != height:
         img = img.resize((round(img.width * height / img.height), height), Image.Resampling.LANCZOS)
-    return img
+    return Image.alpha_composite(Image.new("RGBA", img.size, background), img).convert("RGB")
+
+
+def fetch_sun(config: influx.Config) -> SunTimes:
+    """Query InfluxDB for Home Assistant's next sunrise and sunset (one request).
+
+    Raises what influx.query raises, KeyError if either entity has no data, and
+    ValueError if a state isn't an ISO time.
+    """
+    got = influx.latest_text(config, [SUN_RISING, SUN_SETTING])
+    return SunTimes(datetime.fromisoformat(got[SUN_RISING]).timestamp(),
+                    datetime.fromisoformat(got[SUN_SETTING]).timestamp())
+
+
+def next_after(t: float, now: float) -> float:
+    """`t` moved forward by whole days until it's after `now` (unchanged if it already is)."""
+    return t if t > now else t + DAY * (int((now - t) // DAY) + 1)
+
+
+def is_daytime(sun: SunTimes, now: float) -> bool:
+    """Whether the sun is up at `now`: the next sunset comes before the next sunrise.
+
+    Home Assistant moves each time on as soon as it passes, but the times used here
+    may be up to an hour old, or much older if InfluxDB or Home Assistant has been
+    down. So a time that has passed is moved on by whole days (`next_after`); sunrise
+    and sunset drift only a few minutes a day, so that stays close enough.
+    """
+    return next_after(sun.setting, now) < next_after(sun.rising, now)
+
+
+def theme_for(sun: SunTimes | None, now: float) -> Theme:
+    """LIGHT between sunrise and sunset, else DARK; DARK too when the sun times are unknown."""
+    return LIGHT if sun is not None and is_daytime(sun, now) else DARK
 
 
 def fetch(config: influx.Config) -> Snapshot:
@@ -186,8 +285,11 @@ def aqi(pm25: float | None) -> float | None:
     return 0.0
 
 
-def colour_for(value: float | None, steps: list[tuple[float | None, str]], default: str = WHITE) -> str:
-    """The colour of the last threshold step `value` reaches; `default` if value is None."""
+def colour_for(value: float | None, steps: list[tuple[float | None, str]], default: str = "text") -> str:
+    """The colour name of the last threshold step `value` reaches; `default` if value is None.
+
+    Returns a name for Theme.colour ("green", "text", or a raw "#rrggbb").
+    """
     if value is None:
         return default
     colour = steps[0][1]
@@ -248,24 +350,26 @@ def upgrade_text(pi: PiStatus, now: float) -> tuple[str, bool]:
 
 
 def draw(size: tuple[int, int], snapshot: Snapshot | None, now: datetime, error: str = "",
-         pi: PiStatus | None = None) -> Image.Image:
+         pi: PiStatus | None = None, theme: Theme = DARK) -> Image.Image:
     """Return the weather screen as an RGB image of `size` (width, height).
 
     `snapshot` None means the readings couldn't be fetched: the screen then shows the
     time and `error` instead of numbers. `now` is the local time shown and used for
     staleness. `pi` (default: nothing recorded) fills the OS-upgrade lines of the STATUS
-    panel, which is drawn on both screens.
+    panel, which is drawn on both screens. `theme` is the mode's colours (DARK or
+    LIGHT; __main__ picks one with `theme_for`).
     """
     w, h = size
     X = lambda f: round(w * f)  # noqa: E731 - fraction of the width to pixels
     Y = lambda f: round(h * f)  # noqa: E731 - fraction of the height to pixels
     F = lambda px, bold=False: font(round(px * h / 480), bold)  # noqa: E731 - size at 480 high
-    img = Image.new("RGB", size, "black")
+    th = theme
+    img = Image.new("RGB", size, th.background)
     d = ImageDraw.Draw(img)
     t = now.timestamp()
 
-    d.text((X(0.03), Y(0.06)), f"{now:%a %-d %b}", font=F(28), fill=GREY, anchor="lm")
-    d.text((X(0.97), Y(0.06)), clock(now), font=F(34, True), fill=WHITE, anchor="rm")
+    d.text((X(0.03), Y(0.06)), f"{now:%a %-d %b}", font=F(28), fill=th.secondary, anchor="lm")
+    d.text((X(0.97), Y(0.06)), clock(now), font=F(34, True), fill=th.text, anchor="rm")
 
     # Bottom section, below the line at LINE_Y: LEFT_PICTURES in the bottom-left corner
     # and RIGHT_PICTURES in the bottom-right, with equal space above and below, and as
@@ -278,11 +382,11 @@ def draw(size: tuple[int, int], snapshot: Snapshot | None, now: datetime, error:
     margin = h - (pic_y + pic_h)  # 12 px on the 800x480 screen
     x_left, x_right = margin, w - margin  # free space runs between them
     for name in LEFT_PICTURES:
-        pic = corner_image(name, pic_h)
+        pic = corner_image(name, pic_h, th.background)
         img.paste(pic, (x_left, pic_y))
         x_left += pic.width + X(PIC_GAP)
     for name in RIGHT_PICTURES:
-        pic = corner_image(name, pic_h)
+        pic = corner_image(name, pic_h, th.background)
         x_right -= pic.width
         img.paste(pic, (x_right, pic_y))
         x_right -= X(PIC_GAP)
@@ -292,22 +396,22 @@ def draw(size: tuple[int, int], snapshot: Snapshot | None, now: datetime, error:
     divider_x = air_x + X(AIR_W)
     status_x = divider_x + X(0.03)
     label_y = Y(0.755)
-    d.line([(X(0.03), line_y), (X(0.97), line_y)], fill=DIM, width=2)
-    d.text((status_x, label_y), "STATUS", font=F(18, True), fill=BLUE, anchor="lm")
+    d.line([(X(0.03), line_y), (X(0.97), line_y)], fill=th.line, width=2)
+    d.text((status_x, label_y), "STATUS", font=F(18, True), fill=th.label, anchor="lm")
 
     def status_lines(lines: list[tuple[str, bool]]) -> None:
         """Draw STATUS lines (text, fresh) top to bottom: grey if fresh, else orange."""
         for i, (text, ok) in enumerate(lines):
-            d.text((status_x, Y(0.805 + 0.046 * i)), text, font=F(17), fill=GREY if ok else ORANGE, anchor="lm")
+            d.text((status_x, Y(0.805 + 0.046 * i)), text, font=F(17), fill=th.secondary if ok else th.warn, anchor="lm")
 
     # The Pi's upkeep, last in STATUS: the last OS upgrade, and a reboot reminder if due.
     pi = pi or PiStatus()
     upkeep = [upgrade_text(pi, t)] + ([("reboot needed", False)] if pi.reboot_needed else [])
 
     if snapshot is None:
-        d.text((X(0.5), Y(0.42)), "No weather data", font=F(56, True), fill=ORANGE, anchor="mm")
+        d.text((X(0.5), Y(0.42)), "No weather data", font=F(56, True), fill=th.warn, anchor="mm")
         d.multiline_text((X(0.5), Y(0.6)), error[:120] or "InfluxDB unreachable", font=F(22),
-                         fill=GREY, anchor="mm", align="center")
+                         fill=th.secondary, anchor="mm", align="center")
         status_lines(upkeep)
         return img
 
@@ -320,10 +424,10 @@ def draw(size: tuple[int, int], snapshot: Snapshot | None, now: datetime, error:
 
     station_text, station_ok = source_status("Station", snapshot.heard(STATION))
     air_text, air_ok = source_status("Air", snapshot.heard(AIR))
-    main = WHITE if station_ok else GREY
+    main = th.text if station_ok else th.secondary
     s = lambda name: snapshot.value(STATION, name)  # noqa: E731
     # Threshold colours only for fresh data; stale numbers stay grey.
-    coloured = lambda v, steps: colour_for(v, steps) if station_ok else GREY  # noqa: E731
+    coloured = lambda v, steps: th.colour(colour_for(v, steps)) if station_ok else th.secondary  # noqa: E731
 
     # Left: temperature.
     temp = s("temperature")
@@ -344,20 +448,20 @@ def draw(size: tuple[int, int], snapshot: Snapshot | None, now: datetime, error:
     ]
     for i, (label, big, colour, detail) in enumerate(tiles):
         x0, y0 = X(0.52 + 0.24 * (i % 2)), Y(0.14 + 0.27 * (i // 2))
-        d.text((x0, y0), label, font=F(18, True), fill=BLUE)
+        d.text((x0, y0), label, font=F(18, True), fill=th.label)
         d.text((x0, y0 + Y(0.06)), big, font=F(38, True), fill=colour)
         d.text((x0, y0 + Y(0.165)), detail, font=F(20), fill=main)
 
     # AIR panel: AQI over CO2. The AQI is rounded first, so its colour matches the number shown.
-    d.line([(divider_x, line_y + Y(0.03)), (divider_x, h - Y(0.03))], fill=DIM, width=2)
+    d.line([(divider_x, line_y + Y(0.03)), (divider_x, h - Y(0.03))], fill=th.line, width=2)
     a = lambda name: snapshot.value(AIR, name)  # noqa: E731
     index = aqi(a("pm2_5"))
     index = None if index is None else round(index)
-    d.text((air_x, label_y), "AIR", font=F(18, True), fill=BLUE, anchor="lm")
+    d.text((air_x, label_y), "AIR", font=F(18, True), fill=th.label, anchor="lm")
     d.text((air_x, Y(0.835)), f"AQI {fmt(index)}", font=F(30, True),
-           fill=colour_for(index, AQI_STEPS) if air_ok else GREY, anchor="lm")
+           fill=th.colour(colour_for(index, AQI_STEPS)) if air_ok else th.secondary, anchor="lm")
     d.text((air_x, Y(0.925)), f"CO₂ {fmt(a('carbon_dioxide'))} ppm", font=F(30, True),
-           fill=WHITE if air_ok else GREY, anchor="lm")
+           fill=th.text if air_ok else th.secondary, anchor="lm")
 
     # STATUS panel: when each source last reported (stale ones orange), then the upkeep.
     status_lines([(station_text, station_ok), (air_text, air_ok)] + upkeep)

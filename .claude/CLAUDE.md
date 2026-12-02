@@ -13,7 +13,7 @@ on it. Plan: `documentation/PLAN.md`; OS and approach: `documentation/os_and_dis
   Change config there, never only on the Pi. sudo needs the Pi's password: it's in the
   Mac's Keychain as `weather-display-pi-sudo`, piped to `sudo -S -p ""` (`lan-sudo` skill);
   never print it or write it into a file.
-- Screen: ELECROW 5-inch HDMI, 800x480 native (the touch panel is unused). Its EDID
+- Screen: ELECROW 5-inch HDMI, 800x480 native, no touch panel (exact model unknown). Its EDID
   is invalid (all ff), so 800x480 is forced on the kernel command line. `/dev/fb0` is
   `vc4drmfb`, 800x480, 16 bpp (RGB565), stride 1600. weather-display.service draws it;
   the console login on tty1 is masked (SSH or the serial console to get in).

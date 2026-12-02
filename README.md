@@ -46,8 +46,9 @@ On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
     `/etc/weather-display/env` that the service loads.
   - `upgrade_pi.sh` runs `weather-display-os-upgrade` on the Pi over SSH.
   - `make_screen_images.py` makes the screen's two corner pictures
-    (`src/weather_display/images/`) from the transparent cut-outs in `assets/`: cropped,
-    put on black, scaled to 110 px high. Rerun it after changing an original.
+    (`src/weather_display/images/`) from the transparent cut-outs in `assets/`: cropped
+    and scaled to 110 px high, keeping the transparency (the Pi puts them on the
+    mode's background). Rerun it after changing an original.
 - **`src/weather_display/`**: the display software, run on the Pi by
   `weather-display.service` as `python3 -m weather_display` (system python3 with apt's
   Pillow, not uv: ARMv6 wheels would have to be compiled on the Pi; so stdlib + Pillow
@@ -55,7 +56,12 @@ On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
   1. `weather.fetch` asks InfluxDB (via `influx.latest`, one InfluxQL query over HTTP)
      for the newest value of each `ripleys_weather_station_*` (Ambient Weather) and
      `o_1pst_*` (AirGradient) sensor. Home Assistant's schema: one measurement per
-     unit, the sensor in the `entity_id` tag, the number in `value`.
+     unit, the sensor in the `entity_id` tag, the number in `value`. Hourly,
+     `weather.fetch_sun` also reads Home Assistant's next sunrise and sunset
+     (`sensor.sun_next_rising`/`_setting`, via `influx.latest_text`), and
+     `weather.theme_for` picks the colours: light mode (Grafana's light theme on white)
+     between sunrise and sunset, dark mode (the original, on black) otherwise; stale
+     times roll on by whole days, and with none the screen stays dark.
   2. `weather.draw` lays out the 800×480 screen: temperature, wind, pressure, rain,
      sun, an AQI from PM2.5, and CO₂; times in 12-hour AM/PM. Temperature, UV and AQI
      are coloured by the thresholds of the user's Grafana dashboard "Cynthia Ave Air
@@ -76,6 +82,9 @@ On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
   fake files (`test_framebuffer.py`), the InfluxDB client and weather screen against a
   fake InfluxDB server (`test_weather.py`), and checks of the Pi config that can run on the Mac
   (`test_display_pi_config.py`).
+- **`documentation/datasheets/`**: local copies of the hardware makers' documentation,
+  with notes on what holds for our units (the Elecrow 5-inch screen, Rev3.0: powered
+  through the GPIO header, manual backlight switch only).
 - **Key decisions** ([documentation/os_and_display_approach.md](documentation/os_and_display_approach.md)):
   - 32-bit Pi OS Lite Trixie, no desktop.
   - Bespoke display, no Grafana: the Pi queries InfluxDB's HTTP API itself and draws

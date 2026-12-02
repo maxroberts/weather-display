@@ -95,6 +95,74 @@ Current card: Kingston Canvas Select Plus 32 GB (A1, U1, V10; reports `SD32G`, m
 
 Boot time is the same as on the old card (~1:40), so it's limited by the CPU, not the card.
 
+## Power
+The Pi runs from its own micro-USB supply. The screen sits on the Pi's GPIO header and
+had a supply of its own as well. Since 2026-12-01 10:23 that second supply is unplugged
+and the screen takes its 5 V through the GPIO header from the Pi's supply (corrected
+2026-12-01: earlier notes here said a Pi USB port, which was an assumption). So it
+doesn't count against the B+'s 1.2 A limit for USB devices, and the USB power
+switching (uhubctl) can't turn it off. The B+ wants a 1.8 A supply (Raspberry Pi
+documentation, "Power supply"); the screen, the Pi and the Wi-Fi dongle all draw
+through it.
+
+Study method: the user's `rpi-undervoltage` skill (claude-config), which samples
+`vcgencmd get_throttled` and counts the kernel's "Undervoltage detected" events.
+
+| Date | Setup | Phase | Samples | Under-voltage | Kernel events | ARM clock |
+|---|---|---|---|---|---|---|
+| 2026-12-01 | Screen on its own supply, Broadcom dongle, Ethernet in | idle with the display running, 180 s | 317 | 0% | 0 | 700 MHz |
+| 2026-12-01 | same | CPU load, 60 s | 95 | 0% | 0 | 699–700 MHz |
+| 2026-12-01 | same | Wi-Fi flood, 60 s | not recorded (the dongle stopped; see "Not done yet") | `throttled` still `0x0` afterwards | 0 | — |
+| 2026-12-01 | Screen powered through the GPIO header, same Pi supply | switch-over (10:23) | — | event 10:23:53–57 (4 s) | 1 | — |
+| 2026-12-01 | same | idle with the display running, 120 s | 211 | 2% (10:25:51–57) | 1 | 699–700 MHz |
+| 2026-12-01 | same | CPU load, 60 s | 96 | 0% | 0 | 699–700 MHz |
+| 2026-12-01 | same | display + light Wi-Fi pings, 300 s | lost: both SSH links dropped mid-run (cause unknown; no reboot) | — | — | — |
+| 2026-12-01 | same | 10:23–13:22, journal only | — | one 4–7 s dip every 120 s | 88 | — |
+| 2026-12-01 | same, Wi-Fi radio off (`nmcli radio wifi off`) | 13:23–13:29 | — | none in three 2-minute slots | 0 | — |
+| 2026-12-01 | same, radio back on | 13:29–13:32 | — | dips at 13:29:14 (on reconnect) and 13:31:15 | 2 | — |
+| 2026-12-01 | same, Wi-Fi off 14:37:55, reconnected 14:38:07 (chosen to fall between slots) | 14:35–14:42 | — | last old-schedule dip 14:37:13; none at the old slots 14:39:15 and 14:41:15; dips at 14:38:07, 14:40:06, 14:42:07 | 3 | — |
+| 2026-12-01 | Second supply (the user's "potentially higher-voltage" one; rating and voltage not measured), screen powered through the GPIO header | cold boot 15:00:26 | — | one 10 s dip at 15:01:53, as the dongle started (Wi-Fi connected 15:01:57) | 1 | — |
+| 2026-12-01 | same | 15:02–15:22 (300 s sampled at idle, then journal only) | 527 (sampled part) | none until 15:08; then a 4–6 s dip every 120 s at :18–:19 (15:08:19 … 15:20:19) | 7 | 699–700 MHz |
+
+With the screen on the Pi, `throttled` reads `0x50000` from the first event on (under-
+voltage and throttling have occurred since boot), so later phases rely on the samples'
+"now" bits and the kernel's events. **The dips come from the Wi-Fi dongle:** one every 120 s,
+lasting 4–7 s, and none with the radio off. Their timing restarts when the dongle
+reconnects: twice (13:29, and 14:38 at a moment chosen between slots) the dips moved to
+the reconnect time, to within a second, and stopped at the old slots. So it's a
+two-minute timer in the Wi-Fi link, started at connection. Whether the timer is in
+the dongle or in the router isn't known: a different dongle on the same router would
+tell. After the cold boot on the second supply the dips didn't line up with the
+connection (15:01:57; dips at :18–:19 from 15:08 on, none before, no reconnect logged),
+so "started at connection" doesn't hold for every case; not explained. Once they
+started, the second supply dipped as often as the first, so it doesn't fix this. It's not a scan
+the Pi asks for: with NetworkManager's scan logging at TRACE (13:36–13:39) no scan was
+requested or reported around a dip. Nor is it traffic: wlan0's packet counters, read
+every 0.6 s, showed nothing sent or received just before the flag rose (13:41:13). The
+dongle's own roaming is already off (brcmfmac `roamoff=1`). So it's something inside
+the dongle's firmware. One fit, unconfirmed: Broadcom's open softmac driver
+(brcmsmac, not this dongle's driver) re-calibrates the radio when a counter reaches
+`PHY_SW_TIMER_GLACIAL`, 120 [1]. The counter goes up once per call to the PHY watchdog
+[2], and the driver's watchdog timer is `TIMER_INTERVAL_WATCHDOG`, 1000 ms [3]. If this
+dongle's closed firmware does the same, it can't be turned off from Linux. The flag's
+4–7 s is the shortest the kernel can show (it polls), so the dip itself may be much
+shorter. Full CPU load caused none. With
+the screen on its own supply the same activity caused no dips, so it's the screen's
+draw plus the radio's bursts together that take the supply below the threshold. Still to do on this supply: a
+cold power-up with the screen on the Pi. Then the same phases with the user's
+higher-voltage supplies.
+
+References for this section (Linux source, read 2026-12-01):
+1. `drivers/net/wireless/broadcom/brcm80211/brcmsmac/phy/phy_int.h`
+   (`#define PHY_SW_TIMER_GLACIAL 120`):
+   https://raw.githubusercontent.com/torvalds/linux/master/drivers/net/wireless/broadcom/brcm80211/brcmsmac/phy/phy_int.h
+2. `.../brcmsmac/phy/phy_cmn.c`: `wlc_phy_watchdog` starts with `pi->sh->now++;` and
+   calls `wlc_phy_cal_perical` once `now - nphy_perical_last >= glacial_timer`:
+   https://raw.githubusercontent.com/torvalds/linux/master/drivers/net/wireless/broadcom/brcm80211/brcmsmac/phy/phy_cmn.c
+3. `.../brcmsmac/main.c`: `#define TIMER_INTERVAL_WATCHDOG 1000 /* watchdog timer, in
+   unit of ms */`. That this timer drives `wlc_phy_watchdog` once per tick wasn't
+   checked: https://raw.githubusercontent.com/torvalds/linux/master/drivers/net/wireless/broadcom/brcm80211/brcmsmac/main.c
+
 ## Not done yet
 - **The Wi-Fi link is erratic: the Pi's sending side (seen 2026-11-30; cause narrowed,
   not fixed).** The dongle is an Edimax EW-7811Un (RTL8188CUS, USB ID `7392:7811`,
@@ -122,6 +190,20 @@ Boot time is the same as on the old card (~1:40), so it's limited by the CPU, no
   - Next steps, most to least reliable: an Ethernet cable (the B+ has a port); a
     different dongle that mainline handles well (e.g. the EW-7811Un V2); moving the
     dongle away from the Pi on a USB extension, to test for local interference.
+- **The first spare dongle, a Broadcom BCM43143 (USB ID `0a5c:bd1e`, driver
+  `brcmfmac`, firmware from 2014), is better but can't take sustained heavy traffic
+  (in use since 2026-12-01; two more spares untested).**
+  - Better than the Edimax at bulk sends: 1 MB from the Pi in 12–19 s.
+  - Its round trips still spike: in a ping log, 111 of 457 replies took over 0.5 s.
+    Two other wireless clients on the LAN spiked at the same times, so part of this
+    may be the radio environment rather than the dongle.
+  - It stopped passing traffic under a 60 s flood of 1400-byte pings every 20 ms plus a
+    download (2026-12-01 06:47, part of the power study below). It still scanned and
+    NetworkManager still called it connected, and `throttled` stayed `0x0`, so it wasn't
+    under-voltage. Reloading the driver (`modprobe -r brcmfmac`) made wlan0 disappear,
+    and resetting the device on the USB bus (de-authorizing and re-authorizing it) didn't
+    bring it back. Unplugging and replugging the dongle did (10:22). The flood was far
+    heavier than the display's own traffic (a few small queries a minute).
 - The kernel re-reads the screen's invalid EDID every 10 s (two log lines each time;
   507 lines in 1.5 h). Possibly stopped by forcing the connector on (`D` on the
   `video=` option); not tried.
@@ -149,14 +231,23 @@ Boot time is the same as on the old card (~1:40), so it's limited by the CPU, no
   The router doesn't know it's taken: reserve it there to be safe. Since 2026-12-01 a
   Broadcom BCM43143 dongle (`brcmfmac`), under test; an Ethernet cable is also plugged
   in for debugging (192.168.0.182 by DHCP), and while it is, the Pi sends its traffic
-  over the cable. If the screen is powered from a Pi USB port, the dongle
-  shares the B+'s USB current limit with it; no power warnings seen so far.
+  over the cable. Since 2026-12-01 the screen takes its power through the GPIO header
+  from the Pi's supply, with brief under-voltage dips every 2 minutes (see "Power").
 - OS upgrade: run on the new card 2026-11-30 (passwordless sudo rule works; both
   Raspberry Pi origins allowed; nothing to upgrade; the stamp is set). Nightly timer
   enabled (next run 2026-12-01 00:00 PST); its service was started once by hand and
   succeeded. Not yet seen to fire at midnight.
 - Raspbian 13 (Trixie), kernel 6.18.60+rpt-rpi-v6, 426 MB RAM visible.
-- Screen: ELECROW 5-inch HDMI, 800x480 native. Its EDID reads as all `ff` bytes
+- Screen: ELECROW 5-inch HDMI, 800x480 native. The back of the board reads "5inch HDMI
+  Display, 800X480 Pixel, XPT2046 Touch Controller, Rev3.0" (user's photo, 2026-12-01);
+  no touch panel is fitted. It plugs onto the Pi's header with a 13x2 socket and takes
+  its 5 V from it (see "Power"); it also has a micro-USB power input, now unused. Its
+  backlight has a manual ON/OFF slide switch. Elecrow's datasheet for the RR050 family
+  (RPA05010R, V1.0, 2025-01-20; its installation photo shows our Rev3.0 board; local
+  copy and notes in documentation/datasheets/) lists
+  header pin 11 (GPIO17) as "Backlight Control", but on this Rev3.0 board driving it
+  high for 10 s and low for 10 s changed nothing (2026-12-01 20:48, the user watching),
+  so the Pi can't switch this backlight. GPIO17 is back to an input. Its EDID reads as all `ff` bytes
   (invalid checksum in the kernel log), so 800x480 is forced on the kernel command line
   (`video=HDMI-A-1:800x480M@60`, CVT timings); `/dev/fb0` is `vc4drmfb`.
 - Trimmed (see "Trimmed for a Pi 1").

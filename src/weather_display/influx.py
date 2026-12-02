@@ -2,8 +2,10 @@
 
 Summary:
     The data half of the display: `latest(config, measurements, entity_regex)` returns the
-    newest value and its time for every matching Home Assistant sensor. Used by
-    weather_display.weather to fetch the readings for each redraw.
+    newest value and its time for every matching Home Assistant sensor, and
+    `latest_text(config, measurements)` the newest text state of sensors that aren't
+    numbers (the sun's next rising and setting times). Used by weather_display.weather to
+    fetch the readings for each redraw and, hourly, the sun times for light/dark mode.
 
 Details:
     - Settings come from environment variables (`Config.from_env`): INFLUX_URL, INFLUX_DB,
@@ -108,11 +110,27 @@ def latest(config: Config, measurements: list[str], entity_regex: str) -> dict[s
     `entity_regex` is an InfluxQL regex body matched against the entity_id tag (it must
     not contain "/"). Sensors with no data are absent from the result.
     """
-    names = ",".join('"' + m.replace('"', '\\"') + '"' for m in measurements)
-    q = f"SELECT last(value) FROM {names} WHERE entity_id =~ /{entity_regex}/ GROUP BY entity_id"
+    q = f"SELECT last(value) FROM {quoted(measurements)} WHERE entity_id =~ /{entity_regex}/ GROUP BY entity_id"
     out = {}
     for s in query(config, q):
         t, v = s["values"][0]
         if v is not None:
             out[s["tags"]["entity_id"]] = (int(t), float(v))
     return out
+
+
+def latest_text(config: Config, measurements: list[str], field: str = "state") -> dict[str, str]:
+    """Return {measurement: text} for the newest string `field` of each measurement.
+
+    For Home Assistant sensors whose state isn't a number, such as the sun's next rising
+    time ("sensor.sun_next_rising", state "2026-12-02T14:41:32+00:00"): HA writes those
+    to a measurement named after the entity, with the text in the `state` field.
+    Measurements with no data are absent from the result.
+    """
+    series = query(config, f'SELECT last("{field}") FROM {quoted(measurements)}')
+    return {s["name"]: s["values"][0][1] for s in series if s["values"][0][1] is not None}
+
+
+def quoted(measurements: list[str]) -> str:
+    """Measurement names as a comma-separated InfluxQL list of double-quoted identifiers."""
+    return ",".join('"' + m.replace('"', '\\"') + '"' for m in measurements)
