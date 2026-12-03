@@ -8,6 +8,8 @@ Details:
         on random pixels;
       - 32 bpp gives B, G, R, 0 per pixel;
       - rows are padded to the stride, and a wrong image size or depth is refused;
+      - `show` rotates the frame 180° (the screen is mounted upside down), or not when
+        told so;
       - `python -m weather_display --once --test-pattern` writes a whole 800x480 RGB565
         frame whose top-left pixel is the test pattern's white border.
     The weather screen's own tests are in tests/test_weather.py.
@@ -80,3 +82,16 @@ def test_once_writes_a_full_frame(tmp_path):
     data = device.read_bytes()
     assert len(data) == 800 * 480 * 2
     assert data[:2] == b"\xff\xff"
+
+
+@pytest.mark.parametrize("upside_down", [True, False])
+def test_show_rotates_180(tmp_path, upside_down):
+    """A white top-left pixel lands at the bottom-right when the screen is upside down."""
+    info = fb.FramebufferInfo(4, 3, 16, 8)
+    image = Image.new("RGB", (4, 3))
+    image.putpixel((0, 0), (255, 255, 255))
+    device = tmp_path / "fb0.raw"
+    fb.show(image, device, info, upside_down=upside_down)
+    data = device.read_bytes()
+    white_at = data.index(b"\xff\xff") // 2
+    assert white_at == (4 * 3 - 1 if upside_down else 0)

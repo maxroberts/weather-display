@@ -31,10 +31,15 @@
 #      - etc/modprobe.d/90-weather-display-blacklist.conf: camera, video-codec and
 #        firmware-audio drivers not loaded.
 #      - etc/systemd/system/weather-display.service: the screen (step 6).
-#      - etc/sysctl.d/90-weather-display-console.conf: kernel.printk console level 2,
+#      - etc/sysctl.d/99-weather-display-console.conf: kernel.printk console level 2,
 #        so only emergency and alert kernel messages are drawn on the screen (the Pi's
 #        critical "Undervoltage detected!" was printed over the display every 2 min).
-#        Applied now with sysctl -p, and by systemd-sysctl at each boot.
+#        Applied now with sysctl -p, and by systemd-sysctl at each boot. Named 99- so it
+#        applies after Pi OS's own 98-rpi.conf, which sets the level back to 3.
+#      - etc/systemd/journald.conf.d/90-weather-display-persistent.conf: the journal kept
+#        on the SD card (Pi OS keeps it in RAM only), capped at 100 MB, so how each boot
+#        ended (clean shutdown, or a pulled plug or crash) is still there after a restart.
+#        journald is restarted here to apply it.
 #   3. Trims what a display-only Pi 1 doesn't need (one 700 MHz core, so everything
 #      started competes with the display and slows boot). Measured before, 2026-11-30:
 #      boot 1:49, avahi-daemon ~5% CPU at idle on this busy LAN. It:
@@ -113,9 +118,16 @@ else
     echo "sudoers rule invalid; not installed" >&2
 fi
 rm -f /etc/sudoers.d/.weather-display-os-upgrade.new
-# Apply the sysctl file now (systemd-sysctl applies it at every boot).
-sysctl -q -p /etc/sysctl.d/90-weather-display-console.conf
+# Apply the sysctl file now (systemd-sysctl applies it at every boot). It was named
+# 90-... until 2026-12-03, when Pi OS's 98-rpi.conf (printk 3) turned out to apply after
+# it at boot; remove that old copy.
+rm -f /etc/sysctl.d/90-weather-display-console.conf
+sysctl -q -p /etc/sysctl.d/99-weather-display-console.conf
 systemctl daemon-reload
+# Pick up the journald drop-in (persistent journal): restart journald, which then moves
+# this boot's RAM journal to /var/log/journal. Harmless to repeat.
+systemctl restart systemd-journald
+journalctl --flush
 # Nightly OS upgrade at midnight (the user's choice, 2026-11-30).
 if ! systemctl is-enabled --quiet weather-display-os-upgrade.timer 2>/dev/null; then
     systemctl enable --now weather-display-os-upgrade.timer 2>&1 | grep -v "^Created symlink" || true

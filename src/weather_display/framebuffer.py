@@ -18,8 +18,10 @@ Details:
           800x480 frame on a Mac), where a Python loop would take seconds on a Pi 1.
         32 bpp: B, G, R, unused per pixel ("BGRX").
       Rows are padded to `stride` bytes when the driver pads them.
-    - `show` checks the image size against the framebuffer and writes the whole frame
-      from offset 0 in one write.
+    - `show` turns the image upside down (UPSIDE_DOWN: the screen is mounted rotated
+      180°, since 2026-12-03), checks its size against the framebuffer, and writes the
+      whole frame from offset 0 in one write. Everything else draws the right way up;
+      only the kernel's own console text (boot messages) still appears upside down.
     Runs on the Pi's system python3 with apt's Pillow (python3-pil 11.1 on Trixie), so it
     uses only the stdlib and Pillow features present in both 11.1 and the Mac's newer
     Pillow. Writing /dev/fb0 needs the `video` group (the service runs as max, a member).
@@ -33,6 +35,10 @@ from PIL import Image, ImageChops
 
 DEVICE = Path("/dev/fb0")
 SYSFS = Path("/sys/class/graphics/fb0")
+# The screen is mounted upside down (the user, 2026-12-03), so every frame is rotated
+# 180° before it's written. Done here rather than by the display driver, which would
+# depend on vc4 supporting rotation for this mode; on Pillow it's a C-level pixel copy.
+UPSIDE_DOWN = True
 
 
 @dataclass(frozen=True)
@@ -92,14 +98,18 @@ def encode(image: Image.Image, info: FramebufferInfo) -> bytes:
     return b"".join(data[y * row:(y + 1) * row] + pad for y in range(info.height))
 
 
-def show(image: Image.Image, device: Path = DEVICE, info: FramebufferInfo | None = None) -> None:
-    """Put `image` on the screen: encode it and write it to the framebuffer device.
+def show(image: Image.Image, device: Path = DEVICE, info: FramebufferInfo | None = None,
+         upside_down: bool = UPSIDE_DOWN) -> None:
+    """Put `image` on the screen: rotate it 180° if `upside_down`, encode it, and write it.
 
-    `info` defaults to the live geometry from sysfs. Writes from offset 0 without
+    `upside_down` (default UPSIDE_DOWN) matches how the screen is mounted, so callers
+    draw the right way up. `info` defaults to the live geometry from sysfs. Writes from offset 0 without
     truncating (the device has a fixed size; a plain file in the tests is fine too).
     Raises ValueError (see `encode`) or OSError (device missing, or no permission).
     """
     info = info or read_info()
+    if upside_down:
+        image = image.transpose(Image.Transpose.ROTATE_180)
     data = encode(image, info)
     with open(device, "r+b" if Path(device).exists() else "wb") as fb:
         fb.write(data)

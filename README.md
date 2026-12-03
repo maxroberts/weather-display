@@ -74,7 +74,8 @@ On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
      as far from the side edge as from the bottom. If the fetch fails, the screen shows
      "No weather data" and the error instead of numbers.
   3. `framebuffer.show` writes the image to `/dev/fb0` (RGB565, packed with Pillow's
-     C code).
+     C code), turned 180° because the screen is mounted upside down (`UPSIDE_DOWN`;
+     the kernel's boot text still shows upside down).
   On the Pi 1 this takes about 1.3 s (fetch 0.8, draw 0.3, encode 0.2), plus 3 s of
   imports at service start. `fonts` loads DejaVu Sans; `test_pattern` is stage 2's
   screen check.
@@ -83,7 +84,7 @@ On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
   fake InfluxDB server (`test_weather.py`), and checks of the Pi config that can run on the Mac
   (`test_display_pi_config.py`).
 - **`documentation/datasheets/`**: local copies of the hardware makers' documentation,
-  with notes on what holds for our units (the Elecrow 5-inch screen, Rev3.0: powered
+  a link to the screen's CAD model (Onshape), and notes on what holds for our units (the Elecrow 5-inch screen, Rev3.0: powered
   through the GPIO header, manual backlight switch only).
 - **Key decisions** ([documentation/os_and_display_approach.md](documentation/os_and_display_approach.md)):
   - 32-bit Pi OS Lite Trixie, no desktop.

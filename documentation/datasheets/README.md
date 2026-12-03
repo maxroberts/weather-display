@@ -1,7 +1,7 @@
 # Datasheets
 
-Local copies of the makers' documentation for the hardware in this project, with notes
-on what applies to our units and what we've checked on them.
+Local copies of the makers' documentation for the hardware in this project, links to
+CAD models, and notes on what applies to our units and what we've checked on them.
 
 ## Screen: Elecrow 5-inch HDMI display, Rev3.0
 
@@ -26,6 +26,12 @@ board carries the XPT2046 touch controller. It has:
     different layout.
 
   So it's the right family, written for a newer revision than ours.
+
+**CAD model:** an Onshape model of the display, from the user (2026-12-03):
+https://cad.onshape.com/documents/d6d415ed9e293a18690ff4e5/w/4d804f557f2366e995f95605/e/ac07082e30c115392e7c0e2b
+It's online only, with no local copy. Its contents (which revision it models, which
+dimensions it has) haven't been checked here: Onshape's API refused an anonymous read
+(HTTP 403), so it may need an Onshape login to open.
 
 **What it says, and what holds on our board.** Page numbers are the PDF's (the printed
 page numbers are one or two lower).

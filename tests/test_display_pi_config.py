@@ -11,7 +11,9 @@ Details:
         to run as non-root (exit 1), and touches the stamp only after an update in which
         every download succeeded (--error-on=any). Its real work is checked on the Pi;
       - kernel messages below alert level stay off the screen (the sysctl file sets the
-        console level to 2, and provision.sh applies it);
+        console level to 2, sorts after Pi OS's 98-rpi.conf, and provision.sh applies it);
+      - the journal is kept on disk (a journald drop-in that sorts after Pi OS's
+        RAM-only 40-rpi-volatile-storage.conf), and provision.sh restarts journald;
       - the shell scripts pass `bash -n` (syntax);
       - the files that run on the Pi are executable in the repo, since provision.sh
         sets modes by path but deploy rsyncs with -a;
@@ -57,9 +59,21 @@ def test_nightly_upgrade_timer():
 
 def test_kernel_messages_stay_off_screen():
     """Console log level 2: the critical "Undervoltage detected!" isn't drawn over the display."""
-    conf = PI / "rootfs/etc/sysctl.d/90-weather-display-console.conf"
+    conf = PI / "rootfs/etc/sysctl.d/99-weather-display-console.conf"
     assert "\nkernel.printk = 2 4 1 3\n" in conf.read_text()
-    assert "sysctl -q -p /etc/sysctl.d/90-weather-display-console.conf" in (PI / "provision.sh").read_text()
+    assert "sysctl -q -p /etc/sysctl.d/99-weather-display-console.conf" in (PI / "provision.sh").read_text()
+    # systemd-sysctl applies files in name order; Pi OS's 98-rpi.conf sets printk 3.
+    assert conf.name > "98-rpi.conf"
+
+
+def test_journal_is_persistent():
+    """The journal survives restarts: Storage=persistent, applied after Pi OS's volatile default."""
+    conf = PI / "rootfs/etc/systemd/journald.conf.d/90-weather-display-persistent.conf"
+    text = conf.read_text()
+    assert "\n[Journal]\nStorage=persistent\n" in text and "\nSystemMaxUse=" in text
+    # journald applies drop-ins in name order; Pi OS's 40-rpi-volatile-storage.conf sets volatile.
+    assert conf.name > "40-rpi-volatile-storage.conf"
+    assert "systemctl restart systemd-journald" in (PI / "provision.sh").read_text()
 
 
 def upgrade_age(stamp: Path) -> str:
