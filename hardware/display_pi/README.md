@@ -15,7 +15,7 @@ needed (USB gadget link, maintenance yielding, Bluetooth; the B+ has no Bluetoot
 
 | Path | What it is |
 |---|---|
-| `provision.sh` | Runs on the Pi as root. Installs `unattended-upgrades`, copies `rootfs/` over `/`, writes the sudoers rule, trims services and drivers (below), validates and reloads sshd, and moves any Imager Wi-Fi config out of netplan. Then the screen: installs `python3-pil` and `fonts-dejavu-core`, adds kernel command-line options (800x480, no cursor, no blanking, quiet), masks the console login on the screen, installs the code to `/opt/weather-display` and (re)starts the display service. Prints `REBOOT NEEDED` when needed. Idempotent. `--base-only` skips the screen part. |
+| `provision.sh` | Runs on the Pi as root. Installs `unattended-upgrades`, copies `rootfs/` over `/`, writes the sudoers rule, applies the kernel's console log level, trims services and drivers (below), validates and reloads sshd, and moves any Imager Wi-Fi config out of netplan. Then the screen: installs `python3-pil` and `fonts-dejavu-core`, adds kernel command-line options (800x480, no cursor, no blanking, quiet), masks the console login on the screen, installs the code to `/opt/weather-display` and (re)starts the display service. Prints `REBOOT NEEDED` when needed. Idempotent. `--base-only` skips the screen part. |
 | `rootfs/etc/ssh/sshd_config.d/10-weather-display-keyonly.conf` | Key-only SSH, no root login (overrides the Imager's `50-cloud-init.conf`). |
 | `rootfs/etc/apt/apt.conf.d/20auto-upgrades` | apt's own automatic update and upgrade **off**: they run at random times, and on one 700 MHz core a run stalls the display for minutes. The nightly timer below runs the upgrade at midnight instead. |
 | `rootfs/etc/apt/apt.conf.d/52weather-display-unattended-upgrades` | The upgrade's policy: the Raspbian and Raspberry Pi origins (the stock config matches only Debian, which 32-bit Pi OS doesn't use). No automatic reboot. |
@@ -25,6 +25,7 @@ needed (USB gadget link, maintenance yielding, Bluetooth; the B+ has no Bluetoot
 | `rootfs/etc/rpi/swap.conf.d/90-weather-display.conf` | Swap to zram only, no swap file (faster boot, fewer SD writes). |
 | `rootfs/etc/modprobe.d/90-weather-display-blacklist.conf` | Camera, video-codec and firmware-audio drivers not loaded (`bcm2835_v4l2`, `bcm2835_isp`, `bcm2835_codec`, `snd_bcm2835`). The other `snd_*` modules stay: the `vc4` display driver depends on them. |
 | `rootfs/etc/systemd/system/weather-display.service` | The display: `python3 -m weather_display` as `max` (video group) from `/opt/weather-display`, restarted on failure. Logs: `journalctl -u weather-display`. |
+| `rootfs/etc/sysctl.d/90-weather-display-console.conf` | `kernel.printk = 2 4 1 3`: only emergency and alert kernel messages are printed on the screen. The kernel's text console shares the display's framebuffer, and at the default level 3 the Pi's "Undervoltage detected!" (logged as critical, every 2 minutes here) was drawn over the display until its next redraw (2026-12-02). Every message is still in `dmesg` and the journal. `provision.sh` applies it at once; systemd applies it at each boot. |
 | `rootfs/etc/cloud/cloud-init.disabled` | cloud-init off after provisioning. A fresh card doesn't have this file, so the Imager's first-boot setup still runs. |
 
 ## Trimmed for a Pi 1
@@ -151,6 +152,10 @@ the screen on its own supply the same activity caused no dips, so it's the scree
 draw plus the radio's bursts together that take the supply below the threshold. Still to do on this supply: a
 cold power-up with the screen on the Pi. Then the same phases with the user's
 higher-voltage supplies.
+
+The user accepted these dips (2026-12-01). The kernel's warning for each one is kept off
+the screen by `rootfs/etc/sysctl.d/90-weather-display-console.conf` (table above), and
+is still logged.
 
 References for this section (Linux source, read 2026-12-01):
 1. `drivers/net/wireless/broadcom/brcm80211/brcmsmac/phy/phy_int.h`

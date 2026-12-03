@@ -31,6 +31,10 @@
 #      - etc/modprobe.d/90-weather-display-blacklist.conf: camera, video-codec and
 #        firmware-audio drivers not loaded.
 #      - etc/systemd/system/weather-display.service: the screen (step 6).
+#      - etc/sysctl.d/90-weather-display-console.conf: kernel.printk console level 2,
+#        so only emergency and alert kernel messages are drawn on the screen (the Pi's
+#        critical "Undervoltage detected!" was printed over the display every 2 min).
+#        Applied now with sysctl -p, and by systemd-sysctl at each boot.
 #   3. Trims what a display-only Pi 1 doesn't need (one 700 MHz core, so everything
 #      started competes with the display and slows boot). Measured before, 2026-11-30:
 #      boot 1:49, avahi-daemon ~5% CPU at idle on this busy LAN. It:
@@ -57,7 +61,8 @@
 #      the next boot): video=HDMI-A-1:800x480M@60 (the ELECROW's 800x480 with CVT
 #      timings; its EDID is invalid, so the kernel can't learn the mode),
 #      vt.global_cursor_default=0 (no blinking cursor), consoleblank=0 (never blank),
-#      loglevel=3 (only errors from the kernel on screen; all still in the journal).
+#      loglevel=3 (during boot, only critical and worse kernel messages on screen; after boot
+#      the sysctl file above narrows that to emergency and alert; all still in the journal).
 #      The original is kept once as cmdline.txt.orig.
 #      Masks the screen's console login, getty@tty1 (SSH and the serial console remain).
 #      Installs the code (staged weather_display/ -> /opt/weather-display) and the
@@ -108,6 +113,8 @@ else
     echo "sudoers rule invalid; not installed" >&2
 fi
 rm -f /etc/sudoers.d/.weather-display-os-upgrade.new
+# Apply the sysctl file now (systemd-sysctl applies it at every boot).
+sysctl -q -p /etc/sysctl.d/90-weather-display-console.conf
 systemctl daemon-reload
 # Nightly OS upgrade at midnight (the user's choice, 2026-11-30).
 if ! systemctl is-enabled --quiet weather-display-os-upgrade.timer 2>/dev/null; then

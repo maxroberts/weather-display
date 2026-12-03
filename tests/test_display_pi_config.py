@@ -10,6 +10,8 @@ Details:
       - weather-display-os-upgrade refuses any argument but `run` (exit 64), and refuses
         to run as non-root (exit 1), and touches the stamp only after an update in which
         every download succeeded (--error-on=any). Its real work is checked on the Pi;
+      - kernel messages below alert level stay off the screen (the sysctl file sets the
+        console level to 2, and provision.sh applies it);
       - the shell scripts pass `bash -n` (syntax);
       - the files that run on the Pi are executable in the repo, since provision.sh
         sets modes by path but deploy rsyncs with -a;
@@ -51,6 +53,13 @@ def test_nightly_upgrade_timer():
     assert "\nOnCalendar=*-*-* 00:00:00\n" in timer and "WantedBy=timers.target" in timer
     assert "\nExecStart=/usr/local/sbin/weather-display-os-upgrade run\n" in service
     assert "enable --now weather-display-os-upgrade.timer" in (PI / "provision.sh").read_text()
+
+
+def test_kernel_messages_stay_off_screen():
+    """Console log level 2: the critical "Undervoltage detected!" isn't drawn over the display."""
+    conf = PI / "rootfs/etc/sysctl.d/90-weather-display-console.conf"
+    assert "\nkernel.printk = 2 4 1 3\n" in conf.read_text()
+    assert "sysctl -q -p /etc/sysctl.d/90-weather-display-console.conf" in (PI / "provision.sh").read_text()
 
 
 def upgrade_age(stamp: Path) -> str:
