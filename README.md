@@ -38,7 +38,8 @@ On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
   installs `rootfs/` over `/`. The overlay holds key-only SSH, a nightly OS upgrade at
   midnight (a systemd timer; apt's own random-time upgrades are off), a passwordless
   sudo rule for the one upgrade command, an upgrade-age login reminder,
-  and zram-only swap. It also masks services and drivers a display-only Pi 1 doesn't
+  zram-only swap, a persistent journal (200 MB), and a Wi-Fi watchdog that reconnects,
+  power-cycles the USB dongle, then restarts the Pi while the router stays unreachable. It also masks services and drivers a display-only Pi 1 doesn't
   need (including avahi, so `.local` names don't resolve). Details: [hardware/display_pi/README.md](hardware/display_pi/README.md).
 - **`scripts/`** (run on the Mac):
   - `deploy_display_pi.sh` copies `hardware/display_pi`, the code and `.env` to the

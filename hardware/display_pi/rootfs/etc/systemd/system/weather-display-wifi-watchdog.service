@@ -1,0 +1,11 @@
+# weather-display: one Wi-Fi check, and the next recovery step if Wi-Fi has been down a
+# while (reconnect, USB power-cycle of the dongle, restart; see the command's header).
+# Started every minute by weather-display-wifi-watchdog.timer.
+# Deployed from the weather-display repo (hardware/display_pi/rootfs); edit it there, not on the Pi.
+[Unit]
+Description=weather-display Wi-Fi watchdog check
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/weather-display-wifi-watchdog
+TimeoutStartSec=2min

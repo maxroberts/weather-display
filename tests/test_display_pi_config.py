@@ -14,6 +14,11 @@ Details:
         console level to 2, sorts after Pi OS's 98-rpi.conf, and provision.sh applies it);
       - the journal is kept on disk (a journald drop-in that sorts after Pi OS's
         RAM-only 40-rpi-volatile-storage.conf), and provision.sh restarts journald;
+      - the Wi-Fi watchdog (run with stub ip/ping/nmcli/systemctl/sleep and a fake clock
+        and paths): quiet while the router answers; after 3 min down it reconnects, after
+        8 min power-cycles the USB ports, after 15 min restarts the Pi, once each; no
+        second restart within 6 h (it starts the steps over instead); logs the recovery;
+        does nothing while Ethernet is connected; and its timer runs every minute;
       - the shell scripts pass `bash -n` (syntax);
       - the files that run on the Pi are executable in the repo, since provision.sh
         sets modes by path but deploy rsyncs with -a;
@@ -32,9 +37,11 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 PI = ROOT / "hardware/display_pi"
 UPGRADE_CMD = PI / "rootfs/usr/local/sbin/weather-display-os-upgrade"
+WATCHDOG_CMD = PI / "rootfs/usr/local/sbin/weather-display-wifi-watchdog"
 SHELL_SCRIPTS = [
     PI / "provision.sh",
     UPGRADE_CMD,
+    WATCHDOG_CMD,
     PI / "rootfs/etc/update-motd.d/95-weather-display-upgrade-age",
     ROOT / "scripts/deploy_display_pi.sh",
     ROOT / "scripts/upgrade_pi.sh",
@@ -74,6 +81,113 @@ def test_journal_is_persistent():
     # journald applies drop-ins in name order; Pi OS's 40-rpi-volatile-storage.conf sets volatile.
     assert conf.name > "40-rpi-volatile-storage.conf"
     assert "systemctl restart systemd-journald" in (PI / "provision.sh").read_text()
+
+
+class Watchdog:
+    """Runs weather-display-wifi-watchdog on the Mac against stub commands and fake files.
+
+    Stubs on PATH: `ip` prints a default route via 192.168.0.1 (unless `route` is False),
+    `ping` succeeds if `router_up`, and nmcli/systemctl/sleep only record their arguments
+    in calls.log. `run(minute)` runs one check at that many minutes past a fixed start
+    and returns its output.
+    """
+
+    def __init__(self, tmp_path: Path):
+        self.dir = tmp_path
+        self.bin = tmp_path / "bin"
+        self.bin.mkdir()
+        self.calls = tmp_path / "calls.log"
+        self.usb = tmp_path / "usb-disable"
+        self.usb.write_text("0\n")
+        self.eth = tmp_path / "eth-carrier"
+        self.eth.write_text("0\n")
+        self.router_up, self.route = True, True
+        for name in ("nmcli", "systemctl", "sleep"):
+            self.stub(name, f'echo "{name} $*" >> "{self.calls}"')
+
+    def stub(self, name: str, body: str) -> None:
+        path = self.bin / name
+        path.write_text(f"#!/bin/bash\n{body}\n")
+        path.chmod(0o755)
+
+    def run(self, minute: int) -> str:
+        self.stub("ip", 'echo "default via 192.168.0.1 dev wlan0 proto static metric 600"'
+                  if self.route else "true")
+        self.stub("ping", "exit 0" if self.router_up else "exit 1")
+        env = {"PATH": f"{self.bin}:/usr/bin:/bin", "WATCHDOG_NOW": str(1_000_000 + 60 * minute),
+               "WATCHDOG_STATE": str(self.dir / "state"),
+               "WATCHDOG_REBOOT_STAMP": str(self.dir / "lib/last-reboot"),
+               "WATCHDOG_USB_GANG_POWER": str(self.usb), "WATCHDOG_ETH_CARRIER": str(self.eth)}
+        return subprocess.run(["bash", str(WATCHDOG_CMD)], capture_output=True, text=True,
+                              timeout=20, env=env, check=True).stdout
+
+    def called(self) -> list[str]:
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+
+def test_watchdog_quiet_while_router_answers(tmp_path):
+    """Router answers: no output, no actions, no state."""
+    w = Watchdog(tmp_path)
+    assert w.run(0) == "" and w.called() == [] and not (tmp_path / "state").exists()
+
+
+def test_watchdog_escalates_once_per_step(tmp_path):
+    """Down from minute 0 (no route, as when NetworkManager gave up): reconnect at 3 min,
+    USB power-cycle at 8, restart at 15, each once; the USB switch ends back on."""
+    w = Watchdog(tmp_path)
+    w.router_up, w.route = False, False
+    outputs = {m: w.run(m) for m in range(0, 20)}
+    assert "Wi-Fi down: no reply from the router (no default route on wlan0)" in outputs[0]
+    assert w.called() == ["nmcli device connect wlan0", "sleep 5", "systemctl reboot"]
+    assert "reconnect" in outputs[3] and "power-cycling" in outputs[8] and "restarting" in outputs[15]
+    assert all(outputs[m] == "" for m in (1, 2, 4, 7, 9, 14, 16, 19))
+    assert w.usb.read_text().strip() == "0"
+    assert (tmp_path / "lib/last-reboot").read_text().strip() == str(1_000_000 + 15 * 60)
+
+
+def test_watchdog_no_second_restart_within_6_hours(tmp_path):
+    """After a watchdog restart, another outage reconnects and power-cycles again but
+    doesn't restart until 6 h have passed; it starts the steps over instead."""
+    w = Watchdog(tmp_path)
+    (tmp_path / "lib").mkdir()
+    (tmp_path / "lib/last-reboot").write_text(f"{1_000_000}\n")  # a restart at minute 0
+    w.router_up = False
+    outputs = {m: w.run(m) for m in range(60, 76)}
+    assert "starting the steps over" in outputs[75]
+    assert w.called() == ["nmcli device connect wlan0", "sleep 5"]
+    w.run(78)  # 3 min after starting over: reconnect again
+    assert w.called()[-1] == "nmcli device connect wlan0"
+    outputs = {m: w.run(m) for m in range(361, 380)}  # past 6 h
+    assert "systemctl reboot" in w.called()
+
+
+def test_watchdog_logs_recovery(tmp_path):
+    """When the router answers again, it says how long Wi-Fi was down and clears its state."""
+    w = Watchdog(tmp_path)
+    w.router_up = False
+    w.run(0)
+    w.run(4)
+    w.router_up = True
+    assert w.run(5) == "Wi-Fi back: router 192.168.0.1 answers after 5 min down\n"
+    assert not (tmp_path / "state").exists()
+
+
+def test_watchdog_idle_with_ethernet(tmp_path):
+    """With an Ethernet cable connected it does nothing, even if Wi-Fi is down."""
+    w = Watchdog(tmp_path)
+    w.eth.write_text("1\n")
+    w.router_up = False
+    assert all(w.run(m) == "" for m in range(0, 30)) and w.called() == []
+
+
+def test_watchdog_timer_every_minute():
+    """The timer runs the check every minute from 3 min after boot; provision.sh enables it."""
+    units = PI / "rootfs/etc/systemd/system"
+    timer = (units / "weather-display-wifi-watchdog.timer").read_text()
+    service = (units / "weather-display-wifi-watchdog.service").read_text()
+    assert "\nOnBootSec=3min\n" in timer and "\nOnUnitActiveSec=1min\n" in timer
+    assert "\nExecStart=/usr/local/sbin/weather-display-wifi-watchdog\n" in service
+    assert "enable --now weather-display-wifi-watchdog.timer" in (PI / "provision.sh").read_text()
 
 
 def upgrade_age(stamp: Path) -> str:

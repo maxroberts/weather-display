@@ -26,7 +26,8 @@ needed (USB gadget link, maintenance yielding, Bluetooth; the B+ has no Bluetoot
 | `rootfs/etc/modprobe.d/90-weather-display-blacklist.conf` | Camera, video-codec and firmware-audio drivers not loaded (`bcm2835_v4l2`, `bcm2835_isp`, `bcm2835_codec`, `snd_bcm2835`). The other `snd_*` modules stay: the `vc4` display driver depends on them. |
 | `rootfs/etc/systemd/system/weather-display.service` | The display: `python3 -m weather_display` as `max` (video group) from `/opt/weather-display`, restarted on failure. Logs: `journalctl -u weather-display`. |
 | `rootfs/etc/sysctl.d/99-weather-display-console.conf` | `kernel.printk = 2 4 1 3`: only emergency and alert kernel messages are printed on the screen. The kernel's text console shares the display's framebuffer, and at the default level 3 the Pi's "Undervoltage detected!" (logged as critical, every 2 minutes here) was drawn over the display until its next redraw (2026-12-02). Every message is still in `dmesg` and the journal. `provision.sh` applies it at once; systemd applies it at each boot. Named `99-` so it applies after Pi OS's own `98-rpi.conf`, which sets the level back to 3: as `90-…` it was undone at every boot (found 2026-12-03; `provision.sh` removes the old file). |
-| `rootfs/etc/systemd/journald.conf.d/90-weather-display-persistent.conf` | The system journal kept on the SD card (`Storage=persistent`, at most 100 MB), overriding Pi OS's RAM-only journal, so each boot's log survives a restart (added 2026-12-03, after a pulled plug left no record). `journalctl --list-boots` lists the boots; `journalctl -b -1 -e` shows how the previous one ended: systemd's shutdown messages for a clean shutdown, an abrupt stop for a power cut or crash. Ordinary messages reach the card every 5 min (critical ones at once), so a power cut can lose the last few minutes. |
+| `rootfs/usr/local/sbin/weather-display-wifi-watchdog`, `rootfs/etc/systemd/system/weather-display-wifi-watchdog.{timer,service}` | The Wi-Fi watchdog, run every minute from 3 min after boot: pings the router over Wi-Fi and, while it stays down, reconnects (3 min), power-cycles the USB dongle (8 min), then restarts the Pi (15 min, at most once per 6 h). Idle while Ethernet is connected. Enabled by `provision.sh`. See "Wi-Fi watchdog" below. Log: `journalctl -u weather-display-wifi-watchdog`. |
+| `rootfs/etc/systemd/journald.conf.d/90-weather-display-persistent.conf` | The system journal kept on the SD card (`Storage=persistent`, at most 200 MB; 100 MB until 2026-12-13, when it held only ~2.5 days because of the under-voltage warnings), overriding Pi OS's RAM-only journal, so each boot's log survives a restart (added 2026-12-03, after a pulled plug left no record). `journalctl --list-boots` lists the boots; `journalctl -b -1 -e` shows how the previous one ended: systemd's shutdown messages for a clean shutdown, an abrupt stop for a power cut or crash. Ordinary messages reach the card every 5 min (critical ones at once), so a power cut can lose the last few minutes. |
 | `rootfs/etc/cloud/cloud-init.disabled` | cloud-init off after provisioning. A fresh card doesn't have this file, so the Imager's first-boot setup still runs. |
 
 ## Trimmed for a Pi 1
@@ -158,6 +159,29 @@ The user accepted these dips (2026-12-01). The kernel's warning for each one is 
 the screen by `rootfs/etc/sysctl.d/99-weather-display-console.conf` (table above), and
 is still logged.
 
+**2026-12-03: much worse, with two outages.** Read from the persistent journal (see the
+config table) the evening after the Pi was moved to its new spot, with the screen
+mounted upside down. Times are the Pi's (PST). There's no clock chip, so a boot's first
+minute or so carries the last saved time, which overlaps the previous boot.
+- Boot from ~15:55: under-voltage events rose to 35 per 10 min by 16:30. From 17:06:43
+  the flag never cleared (no "Voltage normalised") for ~2½ h, until the journal stopped
+  at 19:40:57 with no shutdown messages. Nobody restarted it, so this was most likely a
+  brown-out reset (not confirmed).
+- Next boot (~19:41 to 22:21): 31–41 events every 10 min for the whole boot (one every
+  ~17 s, against one every 120 s on 2026-12-01). Dips lasted 4–10 s mostly, often 15–25
+  s, and 373 s right after boot. The display's fetches started timing out at 22:13, and
+  the Pi stopped answering on Wi-Fi. NetworkManager logged nothing, and the kernel
+  logged nothing about the dongle: the link stayed "connected" but passed no traffic,
+  as in the 3-minute stall on 2026-12-02. The user power-cycled it at ~22:21.
+- Two minutes into the boot after that: `throttled=0x50005`, under-voltage and CPU
+  throttling at that moment.
+
+So the supply as now set up can't carry the Pi, the screen and the dongle, even at the
+level accepted on 2026-12-01. That the Wi-Fi stalls come from the dongle browning out
+fits the timing but isn't proven: no single dip lines up with 22:13. What changed since
+2026-12-01 isn't known yet: the move may have brought a different supply, cable or
+extension (to ask the user).
+
 References for this section (Linux source, read 2026-12-01):
 1. `drivers/net/wireless/broadcom/brcm80211/brcmsmac/phy/phy_int.h`
    (`#define PHY_SW_TIMER_GLACIAL 120`):
@@ -168,6 +192,48 @@ References for this section (Linux source, read 2026-12-01):
 3. `.../brcmsmac/main.c`: `#define TIMER_INTERVAL_WATCHDOG 1000 /* watchdog timer, in
    unit of ms */`. That this timer drives `wlc_phy_watchdog` once per tick wasn't
    checked: https://raw.githubusercontent.com/torvalds/linux/master/drivers/net/wireless/broadcom/brcm80211/brcmsmac/main.c
+
+## Wi-Fi watchdog
+
+Added 2026-12-13, after more "No weather data" screens. What the journal showed for
+2026-12-11 to 12-13 (it reached back only that far, being full):
+- **Several drops a day** (12 since 12-11): NetworkManager logs "link timed out", and
+  the dongle's attempts to rejoin fail with `CTRL-EVENT-ASSOC-REJECT bssid=00:00:00:00:00:00
+  status_code=16`. With no router address, these are the dongle's own requests timing
+  out, not the router refusing it. Most rejoin within 1–2 min (NetworkManager's reason
+  `supplicant-timeout`). Under-voltage is the likely cause but not proven: no single
+  dip lines up with a drop.
+- **NetworkManager then giving up:** twice, after repeated timeouts, it marked the
+  connection failed with reason `no-secrets` (it took the timeouts for a wrong
+  password), and stopped retrying altogether. On 2026-12-11 at 20:57 it was the 4th failed
+  activation, and nothing more was logged until a restart at 07:13 the next day
+  (618 min offline). On 2026-12-13 at 07:41 it gave up after 2, until a restart at 08:05.
+  Both times a restart fixed it at once, so the dongle itself was fine.
+- A 121-min outage on 12-11 (11:05–13:05) began before the oldest saved log.
+
+Earlier failures the watchdog also covers: the link "connected" but passing no traffic
+(2026-12-02 at 12:13; 2026-12-03 from 22:13), and the dongle's firmware dying, which only a
+replug fixed (2026-11-30, see "Not done yet").
+
+`weather-display-wifi-watchdog` (header has the details) checks real traffic, a ping
+to the router over wlan0, not NetworkManager's state. While the router doesn't answer:
+1. at 3 min, `nmcli device connect wlan0`. A manual activation isn't held back by
+   the `no-secrets` block.
+2. at 8 min, cuts power to USB ports 2–5 for 5 s (writes 1, then 0, to
+   `/sys/bus/usb/devices/1-1:1.0/1-1-port2/disable`), as a replug. On the Pi 1 B+
+   the internal hub's ports 2–5 share one power switch, controlled by port 2. Port 1
+   is the Ethernet chip, and the dongle is on port 5.
+   Source: uhubctl's README, read 2026-12-01 (https://github.com/mvp/uhubctl).
+   Tested 2026-12-13 12:49: with port 2 switched off, the dongle on port 5 disappeared from
+   the bus (`usb 1-1.5: USB disconnect`), which confirms the shared power switch.
+   On power-up it came back as a new device and loaded its firmware, and the router
+   answered 5 s later.
+3. at 15 min, restarts the Pi, at most once per 6 h (the time is kept in
+   `/var/lib/weather-display/wifi-watchdog-last-reboot`). Otherwise it starts the steps
+   over, so a router outage can't cause a restart loop.
+
+It doesn't help with the short drops that fix themselves: those still show "No weather
+data" for a minute or two. Only better power, or a better dongle, can fix those.
 
 ## Not done yet
 - **The Wi-Fi link is erratic: the Pi's sending side (seen 2026-11-30; cause narrowed,

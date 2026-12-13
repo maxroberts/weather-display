@@ -1,0 +1,94 @@
+#!/bin/bash
+# Bring the Pi's Wi-Fi back when it stays down. Run once a minute, as root, by
+# weather-display-wifi-watchdog.timer (enabled by provision.sh); each run is one check.
+# Deployed from the weather-display repo (hardware/display_pi/rootfs, mode 755); edit it
+# there, not on the Pi.
+#
+# Why (hardware/display_pi/README.md, "Wi-Fi watchdog"): the Broadcom dongle drops off
+# the router several times a day, and in three ways that don't all fix themselves:
+#   - NetworkManager reads repeated association timeouts as a wrong password
+#     (reason 'no-secrets') and stops retrying: offline 618 min on 2026-12-11/12 and
+#     25 min on 2026-12-13, until a restart;
+#   - the link stays "connected" but passes no traffic (2026-12-02, 2026-12-03);
+#   - the dongle's firmware stops answering, and only a replug helped (2026-11-30).
+#
+# The check: ping the default gateway over wlan0 (3 pings; any reply counts). No
+# default route on wlan0 also counts as down. While it stays down, it escalates, once per
+# step, by how long it has been down:
+#   3 min   nmcli device connect wlan0: activate the Wi-Fi connection again; a manual
+#           activation isn't held back by NetworkManager's 'no-secrets' block.
+#   8 min   power-cycle the USB ports: port 2 of the Pi 1 B+'s internal hub switches
+#           power to ports 2-5 together (ganged), so writing 1 then 0 to its sysfs
+#           `disable` file cuts the dongle's power for 5 s, like a replug. Port 1 (the
+#           Ethernet chip) isn't touched.
+#   15 min  restart the Pi, but at most once per 6 h (time kept in REBOOT_STAMP), so an
+#           outage of the router itself can't cause a restart loop. If a restart isn't
+#           allowed yet, it starts the steps over (reconnect again at 3 min, ...).
+# It does nothing while an Ethernet cable is connected (eth0 carrier): then the display
+# works over the cable, and a restart would cut off whoever is debugging.
+#
+# State: STATE holds "<down since, Unix s> <last step done, 0-3>" while Wi-Fi is down, in
+# /run (cleared by a restart). Every step and the recovery are logged (stdout, so the
+# journal: journalctl -u weather-display-wifi-watchdog). Quiet while Wi-Fi is up.
+# The WATCHDOG_* environment variables override paths and the clock, for the tests
+# (tests/test_display_pi_config.py, which run it with stub commands on the Mac).
+set -u
+STATE=${WATCHDOG_STATE:-/run/weather-display-wifi-watchdog}
+REBOOT_STAMP=${WATCHDOG_REBOOT_STAMP:-/var/lib/weather-display/wifi-watchdog-last-reboot}
+USB_GANG_POWER=${WATCHDOG_USB_GANG_POWER:-/sys/bus/usb/devices/1-1:1.0/1-1-port2/disable}
+ETH_CARRIER=${WATCHDOG_ETH_CARRIER:-/sys/class/net/eth0/carrier}
+NOW=${WATCHDOG_NOW:-$(date +%s)}
+RECONNECT_AFTER=180 USB_CYCLE_AFTER=480 REBOOT_AFTER=900 REBOOT_MIN_GAP=21600
+
+# Ethernet connected: leave everything alone (and forget any Wi-Fi outage).
+if [ "$(cat "$ETH_CARRIER" 2>/dev/null)" = 1 ]; then
+    rm -f "$STATE"
+    exit 0
+fi
+
+gateway=$(ip -4 route show default dev wlan0 2>/dev/null | awk '{print $3; exit}')
+if [ -n "$gateway" ] && ping -c 3 -W 2 -I wlan0 "$gateway" >/dev/null 2>&1; then
+    if [ -f "$STATE" ]; then
+        read -r since _ < "$STATE"
+        echo "Wi-Fi back: router $gateway answers after $(( (NOW - since) / 60 )) min down"
+        rm -f "$STATE"
+    fi
+    exit 0
+fi
+
+if [ -f "$STATE" ]; then
+    read -r since step < "$STATE"
+else
+    since=$NOW step=0
+    echo "Wi-Fi down: no reply from the router (${gateway:-no default route on wlan0})"
+fi
+down=$(( NOW - since ))
+
+if [ "$down" -ge "$REBOOT_AFTER" ] && [ "$step" -lt 3 ]; then
+    last=$(cat "$REBOOT_STAMP" 2>/dev/null || echo 0)
+    if [ $(( NOW - last )) -ge "$REBOOT_MIN_GAP" ]; then
+        echo "Wi-Fi down $(( down / 60 )) min: restarting the Pi"
+        mkdir -p "$(dirname "$REBOOT_STAMP")"
+        echo "$NOW" > "$REBOOT_STAMP"
+        echo "$since 3" > "$STATE"
+        systemctl reboot
+        exit 0
+    fi
+    echo "Wi-Fi down $(( down / 60 )) min: last watchdog restart $(( (NOW - last) / 60 )) min ago (limit 6 h), so starting the steps over"
+    since=$NOW step=0
+elif [ "$down" -ge "$USB_CYCLE_AFTER" ] && [ "$step" -lt 2 ]; then
+    echo "Wi-Fi down $(( down / 60 )) min: power-cycling the USB dongle (ports 2-5)"
+    if [ -w "$USB_GANG_POWER" ]; then
+        echo 1 > "$USB_GANG_POWER"
+        sleep 5
+        echo 0 > "$USB_GANG_POWER"
+    else
+        echo "  can't: $USB_GANG_POWER not writable"
+    fi
+    step=2
+elif [ "$down" -ge "$RECONNECT_AFTER" ] && [ "$step" -lt 1 ]; then
+    echo "Wi-Fi down $(( down / 60 )) min: asking NetworkManager to reconnect"
+    nmcli device connect wlan0 2>&1 | sed 's/^/  /'
+    step=1
+fi
+echo "$since $step" > "$STATE"

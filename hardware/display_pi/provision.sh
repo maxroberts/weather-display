@@ -31,13 +31,18 @@
 #      - etc/modprobe.d/90-weather-display-blacklist.conf: camera, video-codec and
 #        firmware-audio drivers not loaded.
 #      - etc/systemd/system/weather-display.service: the screen (step 6).
+#      - usr/local/sbin/weather-display-wifi-watchdog, run every minute by
+#        etc/systemd/system/weather-display-wifi-watchdog.{timer,service} (enabled
+#        here): pings the router over Wi-Fi and, while it stays down, reconnects (3 min),
+#        power-cycles the USB dongle (8 min), then restarts the Pi (15 min, at most once
+#        per 6 h). Does nothing while Ethernet is connected.
 #      - etc/sysctl.d/99-weather-display-console.conf: kernel.printk console level 2,
 #        so only emergency and alert kernel messages are drawn on the screen (the Pi's
 #        critical "Undervoltage detected!" was printed over the display every 2 min).
 #        Applied now with sysctl -p, and by systemd-sysctl at each boot. Named 99- so it
 #        applies after Pi OS's own 98-rpi.conf, which sets the level back to 3.
 #      - etc/systemd/journald.conf.d/90-weather-display-persistent.conf: the journal kept
-#        on the SD card (Pi OS keeps it in RAM only), capped at 100 MB, so how each boot
+#        on the SD card (Pi OS keeps it in RAM only), capped at 200 MB, so how each boot
 #        ended (clean shutdown, or a pulled plug or crash) is still there after a restart.
 #        journald is restarted here to apply it.
 #   3. Trims what a display-only Pi 1 doesn't need (one 700 MHz core, so everything
@@ -132,6 +137,11 @@ journalctl --flush
 if ! systemctl is-enabled --quiet weather-display-os-upgrade.timer 2>/dev/null; then
     systemctl enable --now weather-display-os-upgrade.timer 2>&1 | grep -v "^Created symlink" || true
     echo "  weather-display-os-upgrade.timer enabled (midnight)"
+fi
+# Wi-Fi watchdog, every minute (the user's choice, 2026-12-13).
+if ! systemctl is-enabled --quiet weather-display-wifi-watchdog.timer 2>/dev/null; then
+    systemctl enable --now weather-display-wifi-watchdog.timer 2>&1 | grep -v "^Created symlink" || true
+    echo "  weather-display-wifi-watchdog.timer enabled (every minute)"
 fi
 
 echo "== trim services"
