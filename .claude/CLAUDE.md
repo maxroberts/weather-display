@@ -18,6 +18,9 @@ on it. Plan: `documentation/PLAN.md`; OS and approach: `documentation/os_and_dis
   `vc4drmfb`, 800x480, 16 bpp (RGB565), stride 1600. weather-display.service draws it;
   the console login on tty1 is masked (SSH or the serial console to get in).
   Mounted upside down: framebuffer.show turns every frame 180° (UPSIDE_DOWN).
+- Firewall (hardware/display_pi/rootfs/etc/nftables.conf, 2026-12-15): LAN only, in and
+  out; the Pi can't reach the internet except while weather-display-os-upgrade runs.
+  New outgoing needs (a service off the LAN) need a rule there.
 - Trimmed for one core (hardware/display_pi/README.md): avahi is masked, so
   `.local` names don't resolve; use the ssh alias (IP).
 - Data: InfluxDB 1.12.3 OSS (InfluxQL) at http://192.168.0.218:8086 on dax-mini,

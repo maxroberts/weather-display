@@ -5,7 +5,9 @@
 # (src/weather_display, staged as weather_display/) and the repo's gitignored .env (the
 # InfluxDB login, staged as influx.env, mode 600) to ~/weather-display-deploy on the
 # Pi, then runs provision.sh there with sudo (see that script for what it changes; it
-# installs the code and restarts the display service). The
+# installs the code and restarts the display service). provision.sh loads the firewall
+# last, with a 3-minute rollback; this script then confirms it over a NEW SSH
+# connection, which cancels the rollback (exit 1 and a warning if that fails). The
 # repo is the source of truth for the Pi's setup: edit files here, then re-run this
 # script. Needs SSH key access as $USER_ON_PI (the ssh config alias sets user max) (the Imager sets it up); sudo asks for the
 # Pi password on the terminal, or reads it from stdin when not run from a terminal.
@@ -38,4 +40,14 @@ if [ -t 0 ]; then
     ssh -t "$USER_ON_PI@$HOST" "sudo bash weather-display-deploy/provision.sh $OPT"
 else
     ssh -o BatchMode=yes "$USER_ON_PI@$HOST" "sudo -S -p '' bash weather-display-deploy/provision.sh $OPT"
+fi
+# provision.sh loads the firewall last, with a 3-minute rollback. A NEW connection
+# getting through shows the rules still let SSH in; it then cancels the rollback.
+echo "== confirming the firewall over a new SSH connection"
+if ssh -o BatchMode=yes -o ConnectTimeout=15 "$USER_ON_PI@$HOST" \
+        'touch "/tmp/weather-display-fw-ok-$(cat /run/weather-display-fw-nonce)"'; then
+    echo "  firewall kept (SSH still works)"
+else
+    echo "WARNING: a new SSH connection failed; the Pi rolls the firewall back within 3 min" >&2
+    exit 1
 fi

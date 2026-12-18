@@ -19,6 +19,8 @@
 # reminder (upgrade-age.py) and the screen's "Last OS update" line. Runs at low
 # CPU and disk priority, so the display keeps updating as well as a Pi 1 can. Prints
 # "REBOOT NEEDED on <host>" when the upgrade asks for one.
+# The firewall blocks the internet, so it opens web access (TCP 80/443, in the firewall's
+# maintenance chain) for the run and closes it on exit, also on failure.
 # Exit status: apt's (0 = upgraded), 2 if already running.
 set -uo pipefail
 LOG=/var/log/weather-display-os-upgrade.log
@@ -33,6 +35,16 @@ flock -n 9 || { echo "an OS upgrade is already running" >&2; exit 2; }
 renice -n 10 $$ >/dev/null
 ionice -c 3 -p $$ 2>/dev/null || true
 mkdir -p "$(dirname "$STAMP")"
+# Web access for this run only: the firewall (/etc/nftables.conf) blocks the internet
+# except through its maintenance chain. Emptied first, in case an earlier run was
+# killed before its trap ran, and again on any exit. Skipped if the firewall isn't
+# loaded (then nothing blocks the upgrade anyway).
+if nft list chain inet weather_display maintenance >/dev/null 2>&1; then
+    nft flush chain inet weather_display maintenance
+    nft add rule inet weather_display maintenance tcp dport '{ 80, 443 }' accept
+    trap 'nft flush chain inet weather_display maintenance' EXIT
+    echo "== web access open for the upgrade"
+fi
 {
     echo "== $(date -Is) OS upgrade on $(hostname)"
     export DEBIAN_FRONTEND=noninteractive

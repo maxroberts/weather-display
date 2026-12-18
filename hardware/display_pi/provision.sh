@@ -30,7 +30,9 @@
 #        file), etc/cloud/cloud-init.disabled (cloud-init only matters on a fresh card).
 #      - etc/modprobe.d/90-weather-display-blacklist.conf: camera, video-codec and
 #        firmware-audio drivers not loaded.
-#      - etc/systemd/system/weather-display.service: the screen (step 6).
+#      - etc/systemd/system/weather-display.service: the screen (step 6), run as the
+#        no-login user weather-display with systemd hardening.
+#      - etc/nftables.conf: the firewall (LAN only, both ways; loaded in step 7).
 #      - usr/local/sbin/weather-display-wifi-watchdog, run every minute by
 #        etc/systemd/system/weather-display-wifi-watchdog.{timer,service} (enabled
 #        here): pings the router over Wi-Fi and, while it stays down, reconnects (3 min),
@@ -77,12 +79,18 @@
 #      Masks the screen's console login, getty@tty1 (SSH and the serial console remain).
 #      Installs the code (staged weather_display/ -> /opt/weather-display) and the
 #      InfluxDB login (staged influx.env -> /etc/weather-display/env, root-only, mode 600;
-#      the staged copy is deleted; if none was sent, the installed one is kept), then
-#      enables and restarts weather-display.service.
+#      the staged copy is deleted; if none was sent, the installed one is kept).
+#      Creates the system user weather-display (no login, no home, group video) that
+#      the hardened weather-display.service runs as, then enables and restarts it.
+#   7. The firewall, last (also with --base-only): checks etc/nftables.conf, schedules a
+#      rollback in 3 minutes (flush the rules and disable nftables.service), loads the
+#      rules and enables nftables.service. scripts/deploy_display_pi.sh cancels the
+#      rollback once a NEW SSH connection gets through; if none does, the Pi undoes the
+#      firewall by itself.
 # Reboot is left to the caller; the script prints REBOOT NEEDED when one is due.
 #
 # Usage: provision.sh [--base-only]
-#   --base-only  steps 1-5 only: the OS setup, without the display (step 6). Used to
+#   --base-only  steps 1-5 and 7: the OS setup, without the display (step 6). Used to
 #                bring up a new card in two checked stages (deploy_display_pi.sh).
 set -euo pipefail
 BASE_ONLY=0; [ "${1:-}" = "--base-only" ] && BASE_ONLY=1
@@ -285,12 +293,37 @@ if [ -f influx.env ]; then
 elif [ ! -f /etc/weather-display/env ]; then
     echo "  no InfluxDB settings: the screen will say so (deploy from a repo with .env)" >&2
 fi
+# Service user: a system user with no login and no home folder, in the video group
+# (which may write /dev/fb0). weather-display.service runs as it (and is hardened).
+if ! id weather-display >/dev/null 2>&1; then
+    useradd --system --user-group --no-create-home --home-dir /nonexistent \
+        --shell /usr/sbin/nologin weather-display
+fi
+usermod -aG video weather-display
 systemctl enable weather-display.service 2>&1 | grep -v "^Created symlink" || true
 systemctl restart weather-display.service
 sleep 5
 systemctl is-active --quiet weather-display.service && echo "  weather-display.service running" \
     || { echo "weather-display.service failed:" >&2; journalctl -u weather-display -n 20 --no-pager >&2; }
 fi
+
+echo "== firewall"
+# Last, so a mistake in the rules can't stop the rest of provisioning. Checked first;
+# then a rollback is scheduled for 3 min from now (flush the rules, disable
+# nftables.service), and the rules are loaded. scripts/deploy_display_pi.sh cancels the
+# rollback by connecting again over SSH and touching /tmp/weather-display-fw-ok-<nonce>;
+# if no new connection gets through, the Pi undoes the firewall by itself. Copied from
+# the home-lab camera Pis' provision.sh.
+nft -c -f /etc/nftables.conf
+nonce=$(head -c 8 /dev/urandom | od -An -tx1 | tr -d ' \n')
+echo "$nonce" > /run/weather-display-fw-nonce
+chmod 644 /run/weather-display-fw-nonce
+systemctl stop weather-display-fw-rollback.timer 2>/dev/null || true
+systemd-run --quiet --on-active=180 --unit=weather-display-fw-rollback /bin/sh -c \
+    "test -e /tmp/weather-display-fw-ok-$nonce || { nft flush ruleset; systemctl disable nftables.service; logger -t weather-display 'firewall rolled back: no SSH confirmation'; }"
+nft -f /etc/nftables.conf
+systemctl enable nftables.service >/dev/null 2>&1
+echo "  rules loaded; rollback in 3 min unless a new SSH connection confirms them"
 
 # A newer kernel of the running flavour installed means a reboot is due. The image ships
 # several kernel flavours side by side, so compare within the flavour.

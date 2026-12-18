@@ -24,7 +24,8 @@ Details:
       only the kernel's own console text (boot messages) still appears upside down.
     Runs on the Pi's system python3 with apt's Pillow (python3-pil 11.1 on Trixie), so it
     uses only the stdlib and Pillow features present in both 11.1 and the Mac's newer
-    Pillow. Writing /dev/fb0 needs the `video` group (the service runs as max, a member).
+    Pillow. Writing /dev/fb0 needs the `video` group (the service's user, weather-display, is a
+    member).
     Tested by tests/test_framebuffer.py against a plain file and a fake sysfs folder.
 """
 

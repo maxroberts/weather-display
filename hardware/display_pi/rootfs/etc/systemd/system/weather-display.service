@@ -2,27 +2,53 @@
 # code is src/weather_display, installed by provision.sh as /opt/weather-display/weather_display).
 # Deployed from the weather-display repo (hardware/display_pi/rootfs); edit it there, not on the Pi.
 #
-# Runs as max (in the video group, which may write /dev/fb0) on the system python3 with
-# apt's python3-pil. The screen's console login (getty@tty1) is masked by provision.sh,
-# so nothing else draws on it. Logs: journalctl -u weather-display.
+# Runs as weather-display, a system user with no login and no home folder created by
+# provision.sh, in the video group (which may write /dev/fb0), on the system python3
+# with apt's python3-pil. The screen's console login (getty@tty1) is masked by
+# provision.sh, so nothing else draws on it. Logs: journalctl -u weather-display.
 # InfluxDB settings (INFLUX_*) come from /etc/weather-display/env, root-only, installed by
-# provision.sh from the repo's .env. "-" lets the service start without it; the screen
-# then shows which setting is missing. It doesn't wait for the network (that would slow
-# boot): until Wi-Fi is up the screen says "No weather data", and the next minute's
-# redraw fills it in.
+# provision.sh from the repo's .env; systemd reads it as root before starting the
+# service, so the service user can't read the file itself. "-" lets the service start
+# without it; the screen then shows which setting is missing. It doesn't wait for the
+# network (that would slow boot): until Wi-Fi is up the screen says "No weather data",
+# and the next minute's redraw fills it in.
+#
+# Hardening (2026-12-15; `systemd-analyze security weather-display` scored the unit 9.2
+# "UNSAFE" before, as max with no hardening, and 4.4 "OK" after): the
+# service only reads its code, fonts and two status files, writes /dev/fb0, and talks
+# HTTP to InfluxDB. So the filesystem is read-only to it (/dev stays writable), home
+# folders are hidden, /tmp is private, and it can never gain privileges (no sudo, no
+# setuid). It has no Linux capabilities; can't change kernel settings, load modules,
+# read the kernel log or change cgroups; and may open only IPv4/IPv6 and local sockets.
+# Not used: PrivateDevices (would hide /dev/fb0) and IPAddressAllow (fails on this
+# kernel line; the firewall filters instead).
 [Unit]
 Description=weather-display screen
 After=systemd-user-sessions.service
 
 [Service]
-User=max
-Group=video
+User=weather-display
+Group=weather-display
+SupplementaryGroups=video
 WorkingDirectory=/opt/weather-display
-Environment=PYTHONUNBUFFERED=1
+Environment=PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 EnvironmentFile=-/etc/weather-display/env
 ExecStart=/usr/bin/python3 -m weather_display
 Restart=on-failure
 RestartSec=10
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
 
 [Install]
 WantedBy=multi-user.target

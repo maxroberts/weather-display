@@ -19,6 +19,14 @@ Details:
         8 min power-cycles the USB ports, after 15 min restarts the Pi, once each; no
         second restart within 6 h (it starts the steps over instead); logs the recovery;
         does nothing while Ethernet is connected; and its timer runs every minute;
+      - the firewall (nftables.conf): drops by default in, out and forward; lets in only
+        the LAN (plus replies, DHCP replies and IPv6 neighbor messages); lets out only
+        the LAN, DHCP and NTP, with no web access outside the maintenance chain, which is
+        empty; the OS upgrade opens and closes web access there; provision.sh checks
+        the rules and schedules the rollback before loading them, and the deploy
+        confirms over a new SSH connection;
+      - the display service runs as the no-login user weather-display (created by
+        provision.sh) with the hardening settings, and without PrivateDevices;
       - the shell scripts pass `bash -n` (syntax);
       - the files that run on the Pi are executable in the repo, since provision.sh
         sets modes by path but deploy rsyncs with -a;
@@ -27,6 +35,7 @@ Details:
 """
 
 import os
+import re
 import subprocess
 import sys
 import time
@@ -188,6 +197,82 @@ def test_watchdog_timer_every_minute():
     assert "\nOnBootSec=3min\n" in timer and "\nOnUnitActiveSec=1min\n" in timer
     assert "\nExecStart=/usr/local/sbin/weather-display-wifi-watchdog\n" in service
     assert "enable --now weather-display-wifi-watchdog.timer" in (PI / "provision.sh").read_text()
+
+
+NFT = PI / "rootfs/etc/nftables.conf"
+
+
+def nft_chain(name: str) -> list[str]:
+    """The rule lines of one chain in nftables.conf, without blanks and comments."""
+    text = NFT.read_text()
+    body = re.search(r"\n\tchain " + name + r" \{\n(.*?)\t\}", text, re.S).group(1)
+    return [l.strip() for l in body.splitlines() if l.strip() and not l.strip().startswith("#")]
+
+
+def test_firewall_drops_by_default():
+    """Input, forward and output all default to drop; only the LAN is defined as trusted."""
+    for chain in ("input", "forward", "output"):
+        assert "policy drop;" in nft_chain(chain)[0]
+    assert "\ndefine LAN4 = 192.168.0.0/24\n" in NFT.read_text()
+    assert NFT.read_text().count("flush ruleset") == 1
+
+
+def test_firewall_incoming_lan_only():
+    """Incoming: the LAN, replies, private/link-local IPv6, neighbor messages, DHCP replies."""
+    rules = nft_chain("input")
+    assert "ip saddr $LAN4 accept" in rules
+    assert "ct state established,related accept" in rules
+    assert "udp sport 67 udp dport 68 accept" in rules
+    accepts = [r for r in rules if r.endswith("accept")]
+    # No rule accepts by port alone (which would admit the internet).
+    assert not [r for r in accepts if r.startswith(("tcp dport", "udp dport"))]
+
+
+def test_firewall_outgoing_lan_dhcp_ntp_only():
+    """Outgoing: the LAN, DHCP, NTP; web access only via the (empty) maintenance chain."""
+    rules = nft_chain("output")
+    assert "ip daddr { $LAN4, 255.255.255.255 } accept" in rules
+    port_rules = [r for r in rules if "dport" in r]
+    assert port_rules == ["udp dport 67 accept", "udp dport 123 accept"]
+    assert "jump maintenance" in rules
+    assert rules[-2].startswith("limit rate 6/minute log prefix")
+    assert nft_chain("maintenance") == []
+
+
+def test_upgrade_opens_web_access_for_its_run_only():
+    """The OS upgrade adds TCP 80/443 to the maintenance chain and empties it on exit."""
+    text = UPGRADE_CMD.read_text()
+    add = text.index("nft add rule inet weather_display maintenance tcp dport '{ 80, 443 }' accept")
+    trap = text.index("trap 'nft flush chain inet weather_display maintenance' EXIT")
+    apt = text.index("apt-get -o DPkg::Lock::Timeout=900 -q --error-on=any update")
+    assert add < trap < apt
+
+
+def test_firewall_loaded_with_rollback_and_confirmed():
+    """provision.sh checks the rules, schedules the rollback, then loads; deploy confirms."""
+    text = (PI / "provision.sh").read_text()
+    check = text.index("nft -c -f /etc/nftables.conf")
+    rollback = text.index("systemd-run --quiet --on-active=180 --unit=weather-display-fw-rollback")
+    load = text.index("nft -f /etc/nftables.conf")
+    assert check < rollback < load
+    assert "systemctl enable nftables.service" in text
+    deploy = (ROOT / "scripts/deploy_display_pi.sh").read_text()
+    assert 'touch "/tmp/weather-display-fw-ok-$(cat /run/weather-display-fw-nonce)"' in deploy
+
+
+def test_display_service_unprivileged_and_hardened():
+    """weather-display.service: its own no-login user, video group, hardening on, /dev kept."""
+    unit = (PI / "rootfs/etc/systemd/system/weather-display.service").read_text()
+    lines = set(unit.splitlines())
+    assert {"User=weather-display", "Group=weather-display", "SupplementaryGroups=video"} <= lines
+    assert {"ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "NoNewPrivileges=yes",
+            "CapabilityBoundingSet="} <= lines
+    assert "PrivateDevices=yes" not in lines  # would hide /dev/fb0
+    provision = (PI / "provision.sh").read_text()
+    assert "--shell /usr/sbin/nologin weather-display" in provision
+    assert "usermod -aG video weather-display" in provision
+    assert provision.index("usermod -aG video weather-display") < provision.index(
+        "systemctl restart weather-display.service")
 
 
 def upgrade_age(stamp: Path) -> str:

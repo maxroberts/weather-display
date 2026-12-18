@@ -38,7 +38,8 @@ On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
   installs `rootfs/` over `/`. The overlay holds key-only SSH, a nightly OS upgrade at
   midnight (a systemd timer; apt's own random-time upgrades are off), a passwordless
   sudo rule for the one upgrade command, an upgrade-age login reminder,
-  zram-only swap, a persistent journal (200 MB), and a Wi-Fi watchdog that reconnects,
+  zram-only swap, a LAN-only firewall (nftables; web access only during the nightly
+  upgrade), a persistent journal (200 MB), and a Wi-Fi watchdog that reconnects,
   power-cycles the USB dongle, then restarts the Pi while the router stays unreachable. It also masks services and drivers a display-only Pi 1 doesn't
   need (including avahi, so `.local` names don't resolve). Details: [hardware/display_pi/README.md](hardware/display_pi/README.md).
 - **`scripts/`** (run on the Mac):
@@ -51,7 +52,8 @@ On the Pi, `python3 -m weather_display --once --test-pattern` (as root, in
     and scaled to 110 px high, keeping the transparency (the Pi puts them on the
     mode's background). Rerun it after changing an original.
 - **`src/weather_display/`**: the display software, run on the Pi by
-  `weather-display.service` as `python3 -m weather_display` (system python3 with apt's
+  `weather-display.service` as `python3 -m weather_display`, under its own no-login
+  user `weather-display` with systemd hardening (system python3 with apt's
   Pillow, not uv: ARMv6 wheels would have to be compiled on the Pi; so stdlib + Pillow
   only). The deploy copies it to `/opt/weather-display`. Once a minute `__main__`:
   1. `weather.fetch` asks InfluxDB (via `influx.latest`, one InfluxQL query over HTTP)

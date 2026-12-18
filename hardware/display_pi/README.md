@@ -20,15 +20,50 @@ needed (USB gadget link, maintenance yielding, Bluetooth; the B+ has no Bluetoot
 | `rootfs/etc/apt/apt.conf.d/20auto-upgrades` | apt's own automatic update and upgrade **off**: they run at random times, and on one 700 MHz core a run stalls the display for minutes. The nightly timer below runs the upgrade at midnight instead. |
 | `rootfs/etc/apt/apt.conf.d/52weather-display-unattended-upgrades` | The upgrade's policy: the Raspbian and Raspberry Pi origins (the stock config matches only Debian, which 32-bit Pi OS doesn't use). No automatic reboot. |
 | `rootfs/usr/local/sbin/weather-display-os-upgrade` | The OS upgrade (`run`: `apt-get update` + `unattended-upgrade` at low priority, one at a time; log `/var/log/weather-display-os-upgrade.log`; touches the stamp `/var/lib/weather-display/last-os-upgrade` only on success, which needs every package index downloaded: `apt-get update --error-on=any`, since plain `apt-get update` exits 0 with no network). `provision.sh` adds `/etc/sudoers.d/weather-display-os-upgrade`, so `max` can run this one command as root with no password. |
+| `rootfs/etc/nftables.conf` | The firewall, LAN only both ways (see "Security model" below). **In:** only from the LAN (192.168.0.0/24), replies, DHCP replies and IPv6 neighbor messages. **Out:** only to the LAN (InfluxDB, DNS at the router, the watchdog's pings), DHCP, and NTP. The internet is blocked, and blocked attempts are logged (`journalctl -k \| grep weather-display`), except while `weather-display-os-upgrade` runs: it adds TCP 80/443 to the rules' `maintenance` chain for that run and empties it on exit. Loaded last by `provision.sh`, with a 3-minute rollback that `deploy_display_pi.sh` cancels from a new SSH connection. |
 | `rootfs/etc/systemd/system/weather-display-os-upgrade.timer`, `.service` | Runs `weather-display-os-upgrade run` every night at midnight (Pi local time, America/Los_Angeles). No catch-up at boot if the Pi was off. Never reboots. Enabled by `provision.sh`. |
 | `rootfs/etc/update-motd.d/95-weather-display-upgrade-age`, `rootfs/usr/local/lib/weather-display/upgrade-age.py` | Prints "N days since the last OS upgrade" at each SSH login. It's a WARNING past 3 days (several nightly runs missed), or when no upgrade is recorded. The screen's STATUS panel shows the same days, and "reboot needed" when apt asks for one. |
 | `rootfs/etc/rpi/swap.conf.d/90-weather-display.conf` | Swap to zram only, no swap file (faster boot, fewer SD writes). |
 | `rootfs/etc/modprobe.d/90-weather-display-blacklist.conf` | Camera, video-codec and firmware-audio drivers not loaded (`bcm2835_v4l2`, `bcm2835_isp`, `bcm2835_codec`, `snd_bcm2835`). The other `snd_*` modules stay: the `vc4` display driver depends on them. |
-| `rootfs/etc/systemd/system/weather-display.service` | The display: `python3 -m weather_display` as `max` (video group) from `/opt/weather-display`, restarted on failure. Logs: `journalctl -u weather-display`. |
+| `rootfs/etc/systemd/system/weather-display.service` | The display: `python3 -m weather_display` as `weather-display`, a no-login system user created by `provision.sh` (video group, for `/dev/fb0`), from `/opt/weather-display`, with systemd hardening (see "Security model"), restarted on failure. Logs: `journalctl -u weather-display`. |
 | `rootfs/etc/sysctl.d/99-weather-display-console.conf` | `kernel.printk = 2 4 1 3`: only emergency and alert kernel messages are printed on the screen. The kernel's text console shares the display's framebuffer, and at the default level 3 the Pi's "Undervoltage detected!" (logged as critical, every 2 minutes here) was drawn over the display until its next redraw (2026-12-02). Every message is still in `dmesg` and the journal. `provision.sh` applies it at once; systemd applies it at each boot. Named `99-` so it applies after Pi OS's own `98-rpi.conf`, which sets the level back to 3: as `90-…` it was undone at every boot (found 2026-12-03; `provision.sh` removes the old file). |
 | `rootfs/usr/local/sbin/weather-display-wifi-watchdog`, `rootfs/etc/systemd/system/weather-display-wifi-watchdog.{timer,service}` | The Wi-Fi watchdog, run every minute from 3 min after boot: pings the router over Wi-Fi and, while it stays down, reconnects (3 min), power-cycles the USB dongle (8 min), then restarts the Pi (15 min, at most once per 6 h). Idle while Ethernet is connected. Enabled by `provision.sh`. See "Wi-Fi watchdog" below. Log: `journalctl -u weather-display-wifi-watchdog`. |
 | `rootfs/etc/systemd/journald.conf.d/90-weather-display-persistent.conf` | The system journal kept on the SD card (`Storage=persistent`, at most 200 MB; 100 MB until 2026-12-13, when it held only ~2.5 days because of the under-voltage warnings), overriding Pi OS's RAM-only journal, so each boot's log survives a restart (added 2026-12-03, after a pulled plug left no record). `journalctl --list-boots` lists the boots; `journalctl -b -1 -e` shows how the previous one ended: systemd's shutdown messages for a clean shutdown, an abrupt stop for a power cut or crash. Ordinary messages reach the card every 5 min (critical ones at once), so a power cut can lose the last few minutes. |
 | `rootfs/etc/cloud/cloud-init.disabled` | cloud-init off after provisioning. A fresh card doesn't have this file, so the Imager's first-boot setup still runs. |
+
+## Security model
+
+Modeled on the home-lab camera Pis (home-lab: `packages/lab_cameras/pi/README.md`,
+"Security model"); added 2026-12-15.
+- **Not reachable from the internet.** The home router drops unsolicited incoming
+  traffic, and `nftables.conf` drops anything not from the LAN too, even if a port were
+  forwarded. Keep UPnP off on the router and forward no ports to the Pi. The Pi has
+  only private (`fd72:…`) and link-local IPv6 addresses, and the firewall admits only
+  those ranges. SSH (key-only, no root login) is the only thing listening.
+- **Can't reach the internet.** Outgoing traffic is limited to the LAN, DHCP and NTP,
+  so a compromised package couldn't call out. The nightly OS upgrade opens web access
+  (TCP 80/443) for its own run only. Checked 2026-12-15 after deploying:
+  - InfluxDB, DNS, NTP sync and the watchdog's pings worked;
+  - an HTTPS connection to deb.debian.org timed out and was logged as
+    "weather-display egress blocked";
+  - an upgrade run downloaded its package lists, and the maintenance chain was empty
+    again afterwards.
+- **Safe to change.** `provision.sh` checks the rules (`nft -c`), schedules a rollback
+  in 3 min, then loads them. `deploy_display_pi.sh` cancels the rollback only when a
+  *new* SSH connection gets through, so a rule that locked SSH out undoes itself.
+- **Least privilege.** sudo needs the password, except for `weather-display-os-upgrade`.
+  The display runs as `weather-display`, a system user with no login, no home folder
+  and no sudo, not as `max`. Its unit is hardened: the filesystem is read-only to it
+  except `/dev`, home folders are hidden, `/tmp` is private, and it can't gain
+  privileges, change kernel settings, or open sockets other than IPv4/IPv6/local.
+  `PrivateDevices` isn't used, since it would hide `/dev/fb0`.
+  `systemd-analyze security weather-display` scored the unit 9.2 ("UNSAFE") before
+  and 4.4 ("OK") after (2026-12-15); the screen still redraws every minute.
+- **Not done:**
+  - Devices on the LAN are trusted: anything there may connect to SSH.
+  - systemd's per-unit IP filter (`IPAddressAllow`) isn't used. It failed on the camera
+    Zeros ("Cannot allocate memory"), and this Pi runs the same ARMv6 kernel line; not
+    tried here.
 
 ## Trimmed for a Pi 1
 
@@ -300,6 +335,9 @@ data" for a minute or two. Only better power, or a better dongle, can fix those.
   text isn't turned and shows upside down.
 - InfluxDB login: `/etc/weather-display/env` (root, mode 600), installed from the repo's
   `.env` by the deploy.
+- Security (since 2026-12-15; see "Security model"): the LAN-only firewall is loaded and
+  enabled at boot, and the display runs as the no-login user `weather-display` with
+  systemd hardening (`systemd-analyze security` 4.4 "OK").
 - On Wi-Fi through a USB dongle (wlan0), from the NetworkManager keyfile
   `wifi-<SSID>.nmconnection`, at the fixed address 192.168.0.158 (set by `provision.sh`
   since 2026-12-01, so a dongle swap doesn't move the Pi; gateway and DNS 192.168.0.1).
